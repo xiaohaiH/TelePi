@@ -4,7 +4,7 @@ export const TELEPI_BOT_COMMANDS_ZH = [
   { command: "help", description: "查看命令和使用说明" },
   { command: "commands", description: "打开 TelePi 和 Pi 命令菜单" },
   { command: "new", description: "开始新会话" },
-  { command: "retry", description: "重新发送本聊天或话题的上一条任务" },
+  { command: "retry", description: "重新执行本聊天上一条任务" },
   { command: "handback", description: "将会话交回电脑上的 Pi CLI" },
   { command: "abort", description: "中止当前任务并清空等待文字" },
   { command: "session", description: "查看当前会话详情" },
@@ -23,11 +23,22 @@ export const TELEPI_BOT_COMMANDS_ZH = [
   { command: "history", description: "分页查看当前会话聊天记录, 可附页码" },
 ] as const;
 
+/** 原生命令菜单按使用频率和用途排列, 不改变 SDK 目录或命令处理逻辑 */
+export const TELEGRAM_COMMAND_ORDER = [
+  "sessions", "new", "abort", "retry", "history", "model", "thinking", "commands",
+  "session", "name", "resume", "sync", "copy", "handback",
+  "queue", "removequeue", "clearqueue", "cancelattachments",
+  "context", "compact", "tree", "branch", "fork", "clone", "label",
+  "notifications", "settings", "reload", "export", "import", "changelog",
+  "start", "help",
+  "login", "logout", "trust", "share", "bug", "hotkeys", "quit",
+] as const;
+
 const PI_DESCRIPTIONS: Record<string, string> = {
   compact: "压缩当前会话上下文", name: "设置会话名称", settings: "打开 Pi 设置",
   export: "导出会话", share: "分享会话, 请先核对隐私内容", reload: "重新加载 Pi 扩展和资源",
   login: "配置模型服务登录", logout: "退出模型服务登录", resume: "选择并继续已有会话",
-  fork: "选择历史用户消息创建新分支", clone: "复制当前会话分支", copy: "复制上一条回复",
+  fork: "选择历史用户消息创建新分支", clone: "复制当前会话分支", copy: "重发上一条回复, 方便复制",
   stats: "查看会话统计", bug: "生成问题反馈, 请先核对隐私内容",
   import: "从本机 JSONL 导入会话, 保留 ID 和工作目录",
   "scoped-models": "配置 Pi 模型范围", trust: "管理项目信任决定",

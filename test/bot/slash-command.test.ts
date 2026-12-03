@@ -343,6 +343,24 @@ describe("bot slash-command helpers", () => {
 		).toBe("/review repo");
 	});
 
+	it("原生命令菜单按推荐顺序排列, 扩展按原顺序追加", () => {
+		const commands = buildChatScopedCommands([
+			{ name: "z_custom", description: "扩展甲", source: "extension" },
+			{ name: "a_custom", description: "扩展乙", source: "extension" },
+		] as SlashCommandInfo[]);
+		expect(commands.map(item => item.command)).toEqual([
+			"sessions", "new", "abort", "retry", "history", "model", "thinking", "commands",
+			"session", "name", "resume", "sync", "copy", "handback",
+			"queue", "removequeue", "clearqueue", "cancelattachments",
+			"context", "compact", "tree", "branch", "fork", "clone", "label",
+			"notifications", "settings", "reload", "export", "import", "changelog",
+			"start", "help", "login", "logout", "trust", "share", "bug", "hotkeys", "quit",
+			"z_custom", "a_custom",
+		]);
+		expect(commands.find(item => item.command === "copy")?.description).toBe("重发上一条回复, 方便复制");
+		expect(commands.find(item => item.command === "retry")?.description).toContain("不是断点恢复");
+	});
+
 	it("builds chat-scoped commands for Telegram and filters unsupported or conflicting names", () => {
 		const longDescription = "中文".repeat(200);
 		const commands = buildChatScopedCommands([

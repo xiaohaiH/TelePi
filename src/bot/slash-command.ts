@@ -1,4 +1,4 @@
-import { TELEPI_BOT_COMMANDS_ZH, localizePiCommandDescription } from "./command-menu-zh.js";
+import { TELEGRAM_COMMAND_ORDER, TELEPI_BOT_COMMANDS_ZH, localizePiCommandDescription } from "./command-menu-zh.js";
 import { readFileSync } from "node:fs";
 import { PI_BUILTIN_COMMANDS, PI_BUILTIN_NAMES, isPiLocalOnlyCommand } from "../pi-command-catalog.js";
 
@@ -389,6 +389,8 @@ export function buildChatScopedCommands(
 		);
 	}
 
+	const priority = new Map<string, number>(TELEGRAM_COMMAND_ORDER.map((name, index) => [name, index]));
+	commands.sort((a, b) => (priority.get(a.command) ?? priority.size) - (priority.get(b.command) ?? priority.size));
 	return commands.slice(0, 100);
 }
 
