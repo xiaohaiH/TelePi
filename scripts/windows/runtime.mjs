@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
-const requestedData = path.resolve(process.env.TELEPI_DATA_DIR || path.join(homedir(), ".config", "telepi-windows"));
+const requestedData = path.resolve(process.env.TELEPI_DATA_DIR || path.join(homedir(), ".config", "telepi"));
 const data = existsSync(requestedData) ? realpathSync(requestedData) : requestedData;
 const relative = path.relative(repo, data);
 if (!relative || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))) {

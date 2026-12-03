@@ -104,10 +104,8 @@ export function getConfigEnvPathInfo(): TelePiConfigPathInfo {
 }
 
 /**
- * Workspace is derived automatically:
- * - In Docker: /workspace (the mount point)
- * - TELEPI_WORKSPACE when set outside Docker
- * - Otherwise: process.cwd() (same as running Pi normally)
+ * 默认工作目录: Docker 使用 /workspace, 其他环境优先使用 TELEPI_WORKSPACE.
+ * 未设置时使用进程当前目录; Windows 向导单独提供仓库下的 .tg 默认值.
  */
 function resolveWorkspace(): string {
   if (isRunningInDocker()) {

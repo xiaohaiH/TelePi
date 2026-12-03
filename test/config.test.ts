@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -233,13 +233,14 @@ describe("loadConfig", () => {
     expect(() => loadConfig()).toThrow("TELEGRAM_ALLOWED_USER_IDS must contain at least one user id");
   });
 
-  it("resolves workspace to process.cwd() when not running in Docker", () => {
+  it("uses the startup directory without creating .tg outside the wizard", () => {
     process.env.TELEGRAM_BOT_TOKEN = "bot-token";
     process.env.TELEGRAM_ALLOWED_USER_IDS = "123";
 
     const config = loadConfig();
 
     expect(config.workspace).toBe(cwdDir);
+    expect(existsSync(path.join(cwdDir, ".tg"))).toBe(false);
   });
 
   it("resolves workspace to TELEPI_WORKSPACE when set outside Docker", () => {

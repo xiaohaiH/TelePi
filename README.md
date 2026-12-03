@@ -57,7 +57,7 @@ CLI 入口为 `python -B -X utf8 scripts/windows/launcher.py --help`, 不保留 
 默认运行数据在仓库外:
 
 ```text
-%USERPROFILE%\.config\telepi-windows/
+%USERPROFILE%\.config\telepi/
 ├── config.env                  本机 Token、白名单及工作目录
 ├── instance-lock.json          当前入口的进程锁
 ├── ecosystem.config.cjs        本机 PM2 启动配置, 不含 Token
@@ -65,6 +65,8 @@ CLI 入口为 `python -B -X utf8 scripts/windows/launcher.py --help`, 不保留 
 ├── logs/                       可能包含隐私的运行日志
 └── ...                         会话窗口映射和通知偏好
 ```
+
+仅配置向导首次配置时默认使用源码仓库下的 `.tg` 作为工作目录, 自动创建且被 Git 忽略. 非向导启动的工作目录逻辑不变. 旧版 `telepi-windows` 数据目录的迁移步骤见 [Windows 文档](docs/windows.md).
 
 Pi 认证、设置和会话继续使用 `~/.pi/agent`, 或用户明确配置的 `PI_CODING_AGENT_DIR`. 不将这些数据放进仓库、发布包或截图
 

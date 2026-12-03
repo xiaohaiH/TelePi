@@ -17,7 +17,7 @@ import warnings
 
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_DATA = Path.home() / ".config" / "telepi-windows"
+DEFAULT_DATA = Path.home() / ".config" / "telepi"
 APP = "telepi"
 PM2_VERSION = "7.1.2"
 ENV_KEYS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "TELEPI_WORKSPACE", "PI_MODEL", "PI_SESSION_PATH", "TELEPI_COMPAT_SDK_ENTRY", "TELEPI_HISTORY_TOPICS")
@@ -169,8 +169,11 @@ def configure(data):
     token = validate_token(token)
     ids = input("允许使用的 Telegram 数字用户 ID (多个用英文逗号分隔, 已有值可回车保留): ").strip()
     ids = validate_ids(ids or old.get("TELEGRAM_ALLOWED_USER_IDS", ""))
-    default_workspace = old.get("TELEPI_WORKSPACE", str(Path.home()))
-    workspace = validate_workspace(input(f"工作目录 [回车保留 {default_workspace}]: ") or default_workspace)
+    default_workspace = old.get("TELEPI_WORKSPACE", str(REPO / ".tg"))
+    requested_workspace = input(f"工作目录 [回车保留 {default_workspace}]: ") or default_workspace
+    if Path(requested_workspace) == REPO / ".tg":
+        (REPO / ".tg").mkdir(parents=True, exist_ok=True)
+    workspace = validate_workspace(requested_workspace)
     model = input("可选模型 provider/id (回车保留, 输入 - 清除覆盖): ").strip()
     if model and model != "-" and ("/" not in model or any(char.isspace() or char in "\"'\\" for char in model)):
         raise ValueError("模型须为不含空白、引号或反斜线的 provider/id")

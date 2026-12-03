@@ -52,7 +52,7 @@ Bot Token 从 Telegram [@BotFather](https://t.me/BotFather) 创建机器人获�
 
 ### 修改本机配置
 
-Token、白名单和工作目录可回车保留. 可选模型输入 `-` 清除覆盖. 其他已有字段和注释保留, 包括通知/话题标记、转写配置或手动添加的 API Key
+Token、白名单和工作目录可回车保留. 仅配置向导首次配置的默认工作目录为源码仓库下的 `.tg`, 回车使用时自动创建, 已加入 Git 忽略名单. 非向导启动保持原逻辑: Docker 使用 `/workspace`, 其他环境优先使用 `TELEPI_WORKSPACE`, 未设置时使用进程当前目录. 已有 `TELEPI_WORKSPACE` 和手动指定的 `PI_SESSION_PATH` 原样保留, 不自动切换旧会话. 可选模型输入 `-` 清除覆盖. 其他已有字段和注释保留, 包括通知/话题标记、转写配置或手动添加的 API Key
 
 保存前明确确认, 有并发修改时拒绝覆盖. Windows 目录权限会移除继承权限并向当前用户及 SYSTEM 授权, 已存在的显式权限项不被擅自删除. 这不能防止当前用户运行的其他程序读取凭据
 
@@ -152,13 +152,15 @@ PID 被其他进程重新占用可能导致保守拒绝, 请人工核对, 不自
 
 ## 源码和运行数据分离
 
-默认目录为 `%USERPROFILE%\.config\telepi-windows`, 数据路径可以通过 CLI 的 `--data-dir` 指定, 必须在仓库外
+默认目录为 `%USERPROFILE%\.config\telepi`, 数据路径可以通过 CLI 的 `--data-dir` 指定, 必须在仓库外. 此目录存放配置和运行状态, 与仓库下的默认工作目录 `.tg` 不同
 
 ```powershell
 python -B -X utf8 scripts/windows/launcher.py menu --data-dir "D:\TelePiData"
 ```
 
 后续每次都使用同一个参数, 也可用自己的快捷方式固定此参数. 根目录双击入口使用默认目录, 不自动扫描并迁移其他电脑或旧安装的配置
+
+旧版默认目录为 `%USERPROFILE%\.config\telepi-windows`. 更新前先用旧入口停止前台和 PM2 实例, 备份旧目录. 目标 `telepi` 目录不存在时可将旧目录重命名为 `telepi`; 目标已存在时不要覆盖, 应人工核对合并或继续通过 `--data-dir` 指向旧目录. 迁移后用新入口重新创建 PM2 启动配置, 不复用旧路径的 PM2 状态启动进程. 本次代码变更不会自动搬动本机数据或重启机器人.
 
 运行数据包括 config.env、话题映射、通知偏好、进程锁、PM2 状态和日志. 附件仍按接收模块规则保存在用户目录下的 `~/.config/telepi/attachments`, 不是源码仓库, 不会自动删除
 
@@ -228,7 +230,7 @@ python -B -X utf8 scripts/windows/launcher.py pm2-status
 
 ```powershell
 $hash = (Get-FileHash -Algorithm SHA256 'D:\Builds\app.apk').Hash.ToLower()
-node dist/send-file.js "$env:USERPROFILE\.config\telepi-windows\config.env" '你的白名单数字ID' 'D:\Builds\app.apk' $hash
+node dist/send-file.js "$env:USERPROFILE\.config\telepi\config.env" '你的白名单数字ID' 'D:\Builds\app.apk' $hash
 ```
 
 仅支持已授权白名单私聊, 不启动第二个轮询实例, 参数只包含配置路径而不包含 Token. 上传前检查文件类型、20 MiB 上限及哈希, 不自动重试. API 成功不代表用户已下载或安装

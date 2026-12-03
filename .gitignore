@@ -27,6 +27,7 @@ workspace/
 
 # Local Pi state / extensions
 .pi/
+.tg/
 
 # 本地备份、缓存和测试输出
 *.bak

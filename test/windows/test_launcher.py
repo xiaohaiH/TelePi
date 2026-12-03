@@ -117,6 +117,21 @@ class InputTests(Fixture):
 
 
 class ConfigTests(Fixture):
+    def test_default_data_directory_has_no_platform_suffix(self):
+        self.assertEqual(tool.DEFAULT_DATA, Path.home() / ".config" / "telepi")
+        runtime = (ROOT / "scripts/windows/runtime.mjs").read_text(encoding="utf-8")
+        self.assertIn('path.join(homedir(), ".config", "telepi")', runtime)
+
+    def test_first_config_defaults_to_repo_tg_without_startup_session(self):
+        with patch.object(tool.sys.stdin, "isatty", return_value=True), patch.object(tool.getpass, "getpass", return_value="123:TEST_ONLY"):
+            with patch("builtins.input", side_effect=["100", "", "", "y"]), patch("builtins.print"):
+                self.assertTrue(tool.configure(self.data))
+        workspace = self.repo / ".tg"
+        self.assertTrue(workspace.is_dir())
+        values = tool.read_config(self.data)
+        self.assertEqual(values["TELEPI_WORKSPACE"], workspace.as_posix())
+        self.assertNotIn("PI_SESSION_PATH", values)
+
     def test_first_config_hides_token_and_saves_after_confirmation(self):
         with patch.object(tool.sys.stdin, "isatty", return_value=True), patch.object(tool.getpass, "getpass", return_value="123:TEST_ONLY"):
             with patch("builtins.input", side_effect=["100", str(self.workspace), "test/model", "y"]), patch("sys.stdout", new_callable=io.StringIO) as out:
@@ -125,7 +140,7 @@ class ConfigTests(Fixture):
         self.assertEqual(tool.read_config(self.data)["PI_MODEL"], "test/model")
 
     def test_existing_values_and_unknown_fields_preserved(self):
-        self.config("TELEPI_HISTORY_TOPICS=1\n# 用户注释\nOPENAI_API_KEY=FAKE_API\nPI_MODEL=old/model\n")
+        self.config("TELEPI_HISTORY_TOPICS=1\n# 用户注释\nOPENAI_API_KEY=FAKE_API\nPI_MODEL=old/model\nPI_SESSION_PATH=old-session.jsonl\n")
         with patch.object(tool.sys.stdin, "isatty", return_value=True), patch.object(tool.getpass, "getpass", return_value=""):
             with patch("builtins.input", side_effect=["", "", "", "y"]), patch("builtins.print"):
                 tool.configure(self.data)
@@ -134,6 +149,8 @@ class ConfigTests(Fixture):
         self.assertEqual(values["TELEPI_HISTORY_TOPICS"], "1")
         self.assertEqual(values["OPENAI_API_KEY"], "FAKE_API")
         self.assertEqual(values["PI_MODEL"], "old/model")
+        self.assertEqual(values["TELEPI_WORKSPACE"], self.workspace.as_posix())
+        self.assertEqual(values["PI_SESSION_PATH"], "old-session.jsonl")
         self.assertIn("# 用户注释", (self.data / "config.env").read_text(encoding="utf-8"))
 
     def test_cancel_saves_no_secret(self):
