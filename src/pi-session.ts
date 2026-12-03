@@ -1,3 +1,4 @@
+import { createTelegramFileExtension, withDocumentSender, type DocumentSender } from "./telegram-file-tool.js";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -61,7 +62,10 @@ export interface PiSessionCallbacks {
 	onToolStart: (toolName: string, toolCallId: string) => void;
 	onToolUpdate: (toolCallId: string, partialResult: string) => void;
 	onToolEnd: (toolCallId: string, isError: boolean) => void;
+	// telepi-windows-task-completion-v1: 与旧收尾回调兼容, 单独暴露结束状态
+	onTaskSettled?: (outcome: { aborted: boolean; failed: boolean; reply?: string }) => void;
 	onAgentEnd: () => void;
+	onSendDocument?: DocumentSender;
 }
 
 export interface PiSessionDiagnostic {
@@ -554,7 +558,7 @@ async function createPiSessionHandle(
 			settingsManager,
 			modelRuntime,
 			resourceLoaderOptions: {
-				extensionFactories: [createProviderResponseNoticeExtension()],
+				extensionFactories: [createProviderResponseNoticeExtension(), createTelegramFileExtension()],
 			},
 		});
 		const modelRegistry = new ModelRegistry(services.modelRuntime);
@@ -632,6 +636,8 @@ export function subscribeToSession(
 	session: AgentSession,
 	callbacks: PiSessionCallbacks,
 ): () => void {
+	let lastAssistantFailed = false;
+	let lastAssistantText: string | undefined;
 	return session.subscribe((event) => {
 		switch (event.type) {
 			case "message_update":
@@ -651,8 +657,15 @@ export function subscribeToSession(
 			case "tool_execution_end":
 				callbacks.onToolEnd(event.toolCallId, event.isError);
 				break;
-			case "agent_end":
+			case "message_end":
+				if (event.message.role === "assistant") {
+					lastAssistantFailed = event.message.stopReason === "error" || event.message.stopReason === "aborted";
+					lastAssistantText = event.message.content?.filter(part => part.type === "text").map(part => part.text).join("");
+				}
+				break;
+			case "agent_settled":
 				callbacks.onAgentEnd();
+				callbacks.onTaskSettled?.({ aborted: event.aborted, failed: lastAssistantFailed, ...(lastAssistantText !== undefined ? { reply: lastAssistantText } : {}) });
 				break;
 			default:
 				break;
@@ -756,7 +769,9 @@ export class PiSessionService {
 	}
 
 	async prompt(text: string, images?: ImageContent[]): Promise<void> {
-		await promptSession(this.getSession(), text, images);
+		const session = this.getSession();
+		await withDocumentSender(session.sessionManager, this.sessionCallbacks?.onSendDocument,
+			() => promptSession(session, text, images));
 	}
 
 	async bindExtensions(

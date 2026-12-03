@@ -530,7 +530,8 @@ const mockState = vi.hoisted(() => {
 	};
 });
 
-vi.mock("@earendil-works/pi-coding-agent", () => ({
+vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@earendil-works/pi-coding-agent")>()),
 	createAgentSessionFromServices: mockState.createAgentSession,
 	createAgentSessionRuntime: mockState.createAgentSessionRuntime,
 	createAgentSessionServices: mockState.createAgentSessionServices,
@@ -594,7 +595,7 @@ describe("PiSessionService", () => {
 		expect(mockState.AuthStorage.create).not.toHaveBeenCalled();
 		expect(mockState.ModelRuntime.create).toHaveBeenCalledWith({
 			credentials: expect.anything(),
-			modelsPath: "/mock-agent/models.json",
+			modelsPath: path.join("/mock-agent", "models.json"),
 		});
 		expect(mockState.ModelRegistry).toHaveBeenCalledTimes(1);
 		expect(mockState.ModelRegistry).toHaveBeenCalledWith(
@@ -825,7 +826,7 @@ describe("PiSessionService", () => {
 		expect(mockState.createAgentSessionServices).toHaveBeenCalledWith(
 			expect.objectContaining({
 				resourceLoaderOptions: expect.objectContaining({
-					extensionFactories: [expect.any(Function)],
+					extensionFactories: [expect.any(Function), expect.any(Function)],
 				}),
 			}),
 		);
@@ -2408,6 +2409,8 @@ describe("PiSessionService", () => {
 			isError: false,
 		});
 		emit?.({ type: "agent_end" });
+		expect(onAgentEnd).not.toHaveBeenCalled();
+		emit?.({ type: "agent_settled" });
 		unsubscribe();
 
 		expect(onTextDelta).toHaveBeenCalledWith("Hello");

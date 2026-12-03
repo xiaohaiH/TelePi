@@ -1,3 +1,5 @@
+import { Api as TelegramFileApi } from "grammy";
+import { createDocumentSender } from "./outbound-document.js";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { type Bot, type Context, InlineKeyboard } from "grammy";
@@ -109,7 +111,7 @@ async function runPromptFlow(
 		void refreshChatScopedCommands(target, piSession);
 	}
 
-	const abortKeyboard = new InlineKeyboard().text("⏹ Abort", "pi_abort");
+	const abortKeyboard = new InlineKeyboard().text("⏹ 中止", "pi_abort");
 	const toolStates = new Map<string, ToolState>();
 	const toolCounts = new Map<string, number>();
 	let accumulatedText = "";
@@ -118,9 +120,13 @@ async function runPromptFlow(
 	let lastRenderedText = "";
 	let lastEditAt = 0;
 	let flushTimer: NodeJS.Timeout | undefined;
+	// telepi-windows-response-finish-v1: 收尾必须等待正在发送的预览编辑
+	let activeResponseEdit: Promise<void> | undefined;
+	let abortKeyboardCleared = false;
 	let isFlushing = false;
 	let flushPending = false;
 	let finalized = false;
+
 
 	const typingInterval = setInterval(() => {
 		void sendChatAction(bot.api, target, "typing").catch(() => {});
@@ -158,6 +164,7 @@ async function runPromptFlow(
 	};
 
 	const ensureResponseMessage = async (): Promise<void> => {
+		if (finalized) return;
 		if (responseMessageId) {
 			return;
 		}
@@ -187,7 +194,7 @@ async function runPromptFlow(
 	};
 
 	const flushResponse = async (force = false): Promise<void> => {
-		if (!accumulatedText) {
+		if (finalized || !accumulatedText) {
 			return;
 		}
 		if (!responseMessageId) {
@@ -210,15 +217,20 @@ async function runPromptFlow(
 		}
 
 		isFlushing = true;
-		try {
-			await safeEditMessage(bot, target, responseMessageId, nextText.text, {
+		const operation = (async () => {
+			await safeEditMessage(bot, target, responseMessageId!, nextText.text, {
 				parseMode: nextText.parseMode,
 				fallbackText: nextText.fallbackText,
 				replyMarkup: abortKeyboard,
 			});
 			lastRenderedText = nextText.text;
 			lastEditAt = Date.now();
+		})();
+		activeResponseEdit = operation;
+		try {
+			await operation;
 		} finally {
+			if (activeResponseEdit === operation) activeResponseEdit = undefined;
 			isFlushing = false;
 			if (flushPending) {
 				flushPending = false;
@@ -242,7 +254,7 @@ async function runPromptFlow(
 	};
 
 	const removeAbortKeyboard = async (): Promise<void> => {
-		if (!responseMessageId) {
+		if (!responseMessageId || abortKeyboardCleared) {
 			return;
 		}
 
@@ -250,6 +262,7 @@ async function runPromptFlow(
 			await bot.api.editMessageReplyMarkup(target.chatId, responseMessageId, {
 				reply_markup: new InlineKeyboard(),
 			});
+			abortKeyboardCleared = true;
 		} catch (error) {
 			if (!isMessageNotModifiedError(error)) {
 				console.error("Failed to clear Abort button", error);
@@ -287,7 +300,7 @@ async function runPromptFlow(
 		}
 	};
 
-	const finalizeResponse = async (): Promise<void> => {
+	const finalizeResponseOnce = async (): Promise<void> => {
 		if (finalized) {
 			return;
 		}
@@ -303,6 +316,7 @@ async function runPromptFlow(
 			}
 		}
 
+		await activeResponseEdit?.catch(() => {});
 		const finalText = buildFinalResponseText(accumulatedText);
 		if (!finalText) {
 			const html = "<b>✅ Done</b>";
@@ -322,6 +336,13 @@ async function runPromptFlow(
 		await deliverRenderedChunks(splitMarkdownForTelegram(finalText));
 	};
 
+	// 排队任务必须等上一条最终回复发送完, 不能只等到 finalized 标记被设置
+	let finalizationPromise: Promise<void> | undefined;
+	const finalizeResponse = (): Promise<void> => {
+		if (!finalizationPromise) finalizationPromise = finalizeResponseOnce();
+		return finalizationPromise;
+	};
+
 	await piSession.bindExtensions({
 		commandContextActions: {
 			waitForIdle: async () => {
@@ -331,8 +352,10 @@ async function runPromptFlow(
 				const result = await piSession.newSession(options);
 				return { cancelled: !result.created };
 			},
-			fork: async (entryId, forkOptions) =>
-				piSession.fork(entryId, forkOptions),
+			fork: async (entryId, forkOptions) => {
+				const result = await piSession.fork(entryId, forkOptions);
+				return result;
+			},
 			navigateTree: async (targetId, navOptions) => {
 				const result = await piSession.navigateTree(targetId, navOptions);
 				return { cancelled: result.cancelled };
@@ -381,6 +404,8 @@ async function runPromptFlow(
 	});
 
 	const unsubscribe = piSession.subscribe({
+		onSendDocument: (file, signal) => createDocumentSender(
+			new TelegramFileApi(bot.token, { timeoutSeconds: 60 }), target)(file, signal),
 		onTextDelta: (delta) => {
 			accumulatedText += delta;
 			if (!responseMessageId) {
@@ -533,7 +558,10 @@ async function runPromptFlow(
 			await piSession.prompt(userText);
 		}
 		await finalizeResponse();
+
 	} catch (error) {
+		const errorAfterFinalization = finalized;
+		finalized = true;
 		stopTyping();
 		clearFlushTimer();
 		if (responseMessagePromise) {
@@ -544,7 +572,8 @@ async function runPromptFlow(
 			}
 		}
 
-		if (finalized) {
+		await activeResponseEdit?.catch(() => {});
+		if (errorAfterFinalization) {
 			console.error("Pi prompt error after finalization:", formatError(error));
 		} else {
 			finalized = true;
@@ -565,6 +594,9 @@ async function runPromptFlow(
 	} finally {
 		stopTyping();
 		clearFlushTimer();
+		await finalizationPromise?.catch(() => {});
+		await activeResponseEdit?.catch(() => {});
+		await removeAbortKeyboard();
 		unsubscribe();
 	}
 }
@@ -582,6 +614,15 @@ export function createPromptHandler(
 		images?: ImageContent[],
 	): Promise<boolean> => {
 		if (isBusy(target)) {
+			if (!images?.length && !userText.trimStart().startsWith("/")) {
+				const queued = taskRunner.enqueuePrompt(target, userText, () =>
+					runPromptFlow(promptFlowDeps, ctx, target, userText, preloadedSlashCommands));
+				if (queued.status === "queued") {
+					// telepi-windows-queue-copy-actions-v4: 直接显示完整命令供复制, 不单独显示裸 ID 或附加按钮
+					await safeReply(ctx, `消息已排队, 移除任务: <code>/removequeue ${queued.id}</code>, 当前等待位置 ${queued.position}. 当前任务结束后按顺序处理. /queue 查看队列, /clearqueue 清空等待消息`);
+					return true;
+				}
+			}
 			await sendBusyReply(ctx);
 			return false;
 		}
