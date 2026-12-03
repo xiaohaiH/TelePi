@@ -185,6 +185,22 @@ export function createPiBuiltinCommandHandlers(deps: {
   }
 
   async function execute(ctx: Context, target: PiSessionContext, name: string, args: string) {
+    if (name === "sync") {
+      const current = deps.getExistingSession?.(target);
+      if (args || !current?.hasActiveSession() || !current.getInfo().sessionFile) { await reply(ctx, target, "用法: /sync, 仅重新载入当前已落盘会话. 不新建、不导入其他文件"); return; }
+      const identity = current.getInfo();
+      if (!await deps.dialogs.openConfirm(target, "从文件同步当前会话?", "请先结束并退出其他正在写入同一个 .jsonl 的 Pi 实例. 将关闭当前 SDK 会话并重新读取原文件, 可能丢弃未落盘内存状态; 不执行历史任务、不改变窗口绑定. SDK 初始化会加载已有配置和可信资源, 缺失资源可能需补装", { timeout: 60_000 })) return;
+      const latest = current.getInfo();
+      if (latest.sessionId !== identity.sessionId || latest.sessionFile !== identity.sessionFile) { await reply(ctx, target, "会话身份已变化, 请重新执行 /sync"); return; }
+      deps.onSessionReplaced?.(target);
+      await current.syncFromDisk();
+      await bind(ctx, target, current);
+      await deps.refresh(target, current);
+      const info = current.getInfo();
+      await reply(ctx, target, `已从原会话文件同步, 窗口绑定不变, 未自动提交任务\n当前模型: ${info.model ?? "未选择"}\n思考级别: ${info.thinkingLevel ?? "未设置"}`);
+      await deps.surfaceDiagnostics?.(ctx, target, info);
+      return;
+    }
     if (name === "reload" && !await deps.dialogs.openConfirm(target, "重新加载 Pi 资源?", "按当前用户/项目已保存配置重新加载扩展、技能和模板. 缺失的已配置包可能由 SDK 联网补装, 已信任扩展初始化会运行代码. 不希望安装时请取消并先在本机处理", { timeout: 60_000 })) {
       await reply(ctx, target, "重载已取消, 未调用 SDK 重载"); return;
     }
@@ -293,7 +309,7 @@ export function createPiBuiltinCommandHandlers(deps: {
         await reply(ctx, target, `Pi 更新记录 ${page}/${pages}\n${text.slice((page - 1) * 3000, page * 3000)}`);
         return;
       }
-      if (!PI_BUILTIN_NAMES.has(name) || !PI_TELEGRAM_ADAPTERS.has(name)) {
+      if (name !== "sync" && (!PI_BUILTIN_NAMES.has(name) || !PI_TELEGRAM_ADAPTERS.has(name))) {
         await reply(ctx, target, `/${name} 尚未适配, 未提交模型`);
         return;
       }

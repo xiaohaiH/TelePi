@@ -8,6 +8,7 @@ export const TELEPI_BOT_COMMANDS_ZH = [
   { command: "handback", description: "将会话交回电脑上的 Pi CLI" },
   { command: "abort", description: "中止当前任务并清空等待文字" },
   { command: "session", description: "查看当前会话详情" },
+  { command: "sync", description: "确认后从原文件同步当前会话, 不改变窗口绑定" },
   { command: "sessions", description: "查看和切换会话, 可附路径或会话 ID" },
   { command: "context", description: "查看上下文使用量和会话统计" },
   { command: "model", description: "切换 AI 模型" },

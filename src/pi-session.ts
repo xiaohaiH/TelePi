@@ -694,6 +694,7 @@ export async function promptSession(
 
 export class PiSessionService {
 	private handle?: PiSessionHandle;
+	private synchronizing = false;
 	private currentWorkspace: string;
 	private sessionCallbacks?: PiSessionCallbacks;
 	private sessionUnsubscribe?: () => void;
@@ -715,7 +716,7 @@ export class PiSessionService {
 	}
 
 	isStreaming(): boolean {
-		return this.handle?.runtime.session.isStreaming ?? false;
+		return this.synchronizing || (this.handle?.runtime.session.isStreaming ?? false);
 	}
 
 	hasActiveSession(): boolean {
@@ -868,6 +869,7 @@ export class PiSessionService {
 	async newSession(
 		request?: string | PiSessionNewSessionOptions,
 	): Promise<{ info: PiSessionInfo; created: boolean }> {
+		if (this.synchronizing) throw new Error("当前会话正在同步");
 		const options = normalizeNewSessionOptions(request);
 		const effectiveWorkspace = options.workspace ?? this.currentWorkspace;
 
@@ -1127,6 +1129,7 @@ export class PiSessionService {
 		sessionPath: string,
 		request?: string | PiSessionSwitchOptions,
 	): Promise<PiSessionSwitchResult> {
+		if (this.synchronizing) throw new Error("当前会话正在同步");
 		const options = normalizeSwitchSessionOptions(request);
 		const resolvedReference =
 			await this.tryResolveSessionReference(sessionPath);
@@ -1249,6 +1252,7 @@ export class PiSessionService {
 		entryId: string,
 		options?: PiSessionForkOptions,
 	): Promise<{ cancelled: boolean }> {
+		if (this.synchronizing) throw new Error("当前会话正在同步");
 		const previousSession = this.getSession();
 		const previousWorkspace = this.currentWorkspace;
 		const result = await this.getHandle().runtime.fork(entryId, options);
@@ -1259,12 +1263,44 @@ export class PiSessionService {
 		return { cancelled: result.cancelled };
 	}
 
+	/** 关闭当前实例后从原文件恢复, 不复制文件、不改变窗口身份、不恢复中断任务 */
+	async syncFromDisk(): Promise<void> {
+		if (this.synchronizing) throw new Error("当前会话正在同步");
+		const previous = this.getHandle();
+		const session = previous.runtime.session;
+		if (session.isStreaming || session.isCompacting) throw new Error("请先结束当前任务或压缩");
+		const file = session.sessionFile;
+		if (!file || !existsSync(file)) throw new Error("当前会话尚未落盘, 无法从文件同步");
+		const expected = { id: session.sessionId, workspace: this.currentWorkspace };
+		const normalize = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+		const check = () => {
+			const header = readSessionHeader(file);
+			if (!header || header.id !== expected.id || !header.cwd || normalize(header.cwd) !== normalize(expected.workspace)) throw new Error("会话文件身份或工作目录已变化, 拒绝改绑");
+		};
+		check();
+		this.synchronizing = true;
+		try {
+			this.sessionUnsubscribe?.(); this.sessionUnsubscribe = undefined;
+			this.handle = undefined;
+			await previous.dispose();
+			check();
+			const next = await createPiSession(this.config, file, expected.workspace);
+			if (next.runtime.session.sessionId !== expected.id || next.runtime.session.sessionFile !== file) {
+				await next.dispose(); throw new Error("同步后会话身份不一致, 未接入窗口");
+			}
+			this.handle = next;
+			await this.rebindAfterSessionReplacement(session);
+		} finally { this.synchronizing = false; }
+	}
+
 	async reload(): Promise<void> {
+		if (this.synchronizing) throw new Error("当前会话正在同步");
 		await this.getSession().reload();
 	}
 
 	/** 使用 SDK 的导入流程, 保持原 ID、工作目录以及替换后的订阅和扩展绑定 */
 	async importSession(input: string): Promise<{ cancelled: boolean }> {
+		if (this.synchronizing) throw new Error("当前会话正在同步");
 		const previousSession = this.getSession();
 		const previousWorkspace = this.currentWorkspace;
 		const result = await this.getHandle().runtime.importFromJsonl(resolveSessionPathForRuntime(input));
@@ -1317,6 +1353,7 @@ export class PiSessionService {
 	}
 
 	async handback(): Promise<{ sessionFile?: string; workspace: string }> {
+		if (this.synchronizing) throw new Error("当前会话正在同步");
 		const info = {
 			sessionFile: this.handle?.runtime.session.sessionFile,
 			workspace: this.currentWorkspace,

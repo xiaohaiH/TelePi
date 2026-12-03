@@ -957,6 +957,37 @@ describe("PiSessionService", () => {
 		expect(mockState.createAgentSession).toHaveBeenCalledTimes(2);
 	});
 
+	it("同步原文件先关闭旧实例, 再委托 SDK 打开原路径并恢复绑定", async () => {
+		const dir = mkdtempSync(path.join(tmpdir(), "telepi-sync-"));
+		const original = mockState.createAgentSession.getMockImplementation()!;
+		try {
+			const service = await PiSessionService.create(createConfig({ workspace: dir }));
+			const previous = mockState.createdSessions[0]!.session; const runtime = mockState.createdRuntimes[0]!.runtime;
+			const file = path.join(dir, "saved.jsonl"); previous.sessionFile = file;
+			writeFileSync(file, JSON.stringify({ type: "session", id: previous.sessionId, cwd: dir }) + "\n");
+			const bindings = { uiContext: { notify: vi.fn() } } as any; await service.bindExtensions(bindings);
+			mockState.createAgentSession.mockImplementation(async options => {
+				expect(runtime.dispose).toHaveBeenCalledOnce();
+				const next = await original(options); next.session.sessionId = previous.sessionId; next.session.model = mockState.models[1]; return next;
+			});
+			await service.syncFromDisk();
+			expect(mockState.SessionManager.open).toHaveBeenCalledWith(file, undefined, dir);
+			expect(service.getInfo().sessionFile).toBe(file); expect(service.getInfo().sessionId).toBe(previous.sessionId);
+			expect(service.getInfo().model).toBe("openai/gpt-4o"); expect(service.getSession().bindExtensions).toHaveBeenCalledWith(bindings);
+		} finally { mockState.createAgentSession.mockImplementation(original); rmSync(dir, { recursive: true, force: true }); }
+	});
+
+	it("文件身份被替换或任务未结束时同步拒绝且不关闭旧实例", async () => {
+		const dir = mkdtempSync(path.join(tmpdir(), "telepi-sync-refuse-"));
+		try {
+			const service = await PiSessionService.create(createConfig({ workspace: dir })); const session = mockState.createdSessions[0]!.session;
+			const runtime = mockState.createdRuntimes[0]!.runtime; const file = path.join(dir, "saved.jsonl"); session.sessionFile = file;
+			writeFileSync(file, JSON.stringify({ type: "session", id: "other", cwd: dir }) + "\n");
+			await expect(service.syncFromDisk()).rejects.toThrow("拒绝改绑"); expect(runtime.dispose).not.toHaveBeenCalled();
+			session.isStreaming = true; await expect(service.syncFromDisk()).rejects.toThrow("结束当前任务"); expect(runtime.dispose).not.toHaveBeenCalled();
+		} finally { rmSync(dir, { recursive: true, force: true }); }
+	});
+
 	it("导入委托运行时, 替换实例后恢复扩展和订阅", async () => {
 		const service = await PiSessionService.create(createConfig());
 		const previous = mockState.createdSessions[0]!.session;

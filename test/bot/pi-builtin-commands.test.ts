@@ -112,6 +112,19 @@ describe("Pi SDK 1.7 命令目录和 Telegram 执行边界", () => {
     expect(f.deps.reply.mock.calls.at(-1)?.[2]).not.toContain("内部敏感错误");
   });
 
+  it("sync 允许固定窗口在确认后重新载入原文件, 不新建或改绑", async () => {
+    const f = fixture(); f.deps.isFixedWindow.mockReturnValue(true); f.dialogs.openConfirm.mockResolvedValue(true);
+    await f.run("sync"); expect(f.service.syncFromDisk).toHaveBeenCalledOnce();
+    expect(f.service.newSession).not.toHaveBeenCalled(); expect(f.deps.getOrCreateSession).not.toHaveBeenCalled();
+    expect(f.deps.onSessionReplaced).toHaveBeenCalledOnce(); expect(f.deps.reply.mock.calls.at(-1)?.[2]).toContain("窗口绑定不变");
+  });
+
+  it("sync 取消、带其他路径或忙碌时不重开会话", async () => {
+    const f = fixture(); await f.run("sync"); await f.run("sync", "other.jsonl");
+    f.deps.isBusy.mockReturnValue(true); await f.run("sync");
+    expect(f.service.syncFromDisk).not.toHaveBeenCalled(); expect(f.service.newSession).not.toHaveBeenCalled();
+  });
+
   it("reload 调 SDK 重载并刷新命令目录", async () => {
     const f = fixture(); f.dialogs.openConfirm.mockResolvedValue(true); await f.run("reload");
     expect(f.service.reload).toHaveBeenCalledOnce();

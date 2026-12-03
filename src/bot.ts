@@ -972,6 +972,11 @@ export function createBot(
 		await handleSessionsCommand(ctx, target);
 	});
 
+	bot.command("sync", async ctx => {
+		const target = getTelegramTarget(ctx);
+		if (target) await piBuiltinCommands.run(ctx, target, "sync", ctx.message?.text ?? "/sync");
+	});
+
 	bot.command("new", async (ctx) => {
 		const target = getTelegramTarget(ctx);
 		if (!target) {
