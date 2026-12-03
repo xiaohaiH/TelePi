@@ -6,7 +6,7 @@ export interface AttachmentJob {
   caption?: string;
   save(): Promise<SavedDocument>;
   acknowledge(saved: SavedDocument, queued: boolean): Promise<void>;
-  failed(): Promise<void>;
+  failed(error: unknown): Promise<void>;
   deliver(documents: InboxDocument[]): Promise<boolean>;
   deliveryFailed(documents: InboxDocument[]): Promise<void>;
 }
@@ -17,32 +17,27 @@ interface QueueState {
   ready: Ready[];
   active?: Entry;
   submitting: boolean;
-  dispatchCount: number;
   epoch: number;
   lastInput: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 
-/** 有界内存队列, 保存与模型提交分离, 忙碌时保留文件而不是静默丢弃 */
+/** 附件内存队列不设数量上限, 下载与模型提交分离 */
 export function createAttachmentInbox(options: {
-  maxPerTarget?: number; maxTotal?: number; maxDownloads?: number;
-  debounceMs?: number; retryMs?: number;
+  maxDownloads?: number; debounceMs?: number; retryMs?: number;
 } = {}) {
-  const maxPerTarget = options.maxPerTarget ?? 10;
-  const maxTotal = options.maxTotal ?? 50;
   const maxDownloads = options.maxDownloads ?? 3;
   const debounceMs = options.debounceMs ?? 1500;
   const retryMs = options.retryMs ?? 1000;
-  if (![maxPerTarget, maxTotal, maxDownloads].every(value => Number.isInteger(value) && value > 0) ||
+  if (!Number.isInteger(maxDownloads) || maxDownloads <= 0 ||
       ![debounceMs, retryMs].every(value => Number.isFinite(value) && value > 0)) {
-    throw new Error("附件队列参数必须为正数, 容量必须为整数");
+    throw new Error("附件队列参数必须为正数, 下载并发必须为整数");
   }
   const queues = new Map<string, QueueState>();
   let total = 0;
   let downloads = 0;
   let closed = false;
   const keyOf = (target: AttachmentJob["target"]) => JSON.stringify([String(target.chatId), target.messageThreadId ?? 0]);
-  const count = (state: QueueState) => state.pending.length + state.ready.length + state.dispatchCount + (state.active ? 1 : 0);
 
   function clean(key: string, state: QueueState) {
     if (!state.active && !state.submitting && !state.pending.length && !state.ready.length) {
@@ -71,7 +66,6 @@ export function createAttachmentInbox(options: {
     const epoch = state.epoch;
     const documents = batch.map(value => ({ saved: value.saved, caption: value.entry.job.caption }));
     state.submitting = true;
-    state.dispatchCount = batch.length;
     try {
       const accepted = await batch[0].entry.job.deliver(documents);
       if (accepted || closed || state.epoch !== epoch) total -= batch.length;
@@ -82,7 +76,6 @@ export function createAttachmentInbox(options: {
       await batch[0].entry.job.deliveryFailed(documents).catch(() => {});
     } finally {
       state.submitting = false;
-      state.dispatchCount = 0;
       if (state.ready.length || state.pending.length || state.active) schedule(key, state, retryMs);
       else clean(key, state);
     }
@@ -92,9 +85,9 @@ export function createAttachmentInbox(options: {
     let saved: SavedDocument;
     try {
       saved = await entry.job.save();
-    } catch {
+    } catch (error) {
       total--;
-      await entry.job.failed().catch(() => {});
+      await entry.job.failed(error).catch(() => {});
       return;
     }
     if (closed || entry.cancelled) {
@@ -143,13 +136,12 @@ export function createAttachmentInbox(options: {
   }
 
   return {
-    enqueue(job: AttachmentJob): "queued" | "full" | "closed" {
+    enqueue(job: AttachmentJob): "queued" | "closed" {
       if (closed) return "closed";
       const key = keyOf(job.target);
       let state = queues.get(key);
-      if (total >= maxTotal || (state && count(state) >= maxPerTarget)) return "full";
       if (!state) {
-        state = { pending: [], ready: [], submitting: false, dispatchCount: 0, epoch: 0, lastInput: Date.now() };
+        state = { pending: [], ready: [], submitting: false, epoch: 0, lastInput: Date.now() };
         queues.set(key, state);
       }
       state.lastInput = Date.now();

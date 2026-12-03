@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { downloadDocument, documentPrompt, safeDocumentName, MAX_DOCUMENT_BYTES } from "../../src/bot/attachment-support.js";
+import { downloadDocument, documentPrompt, safeDocumentName } from "../../src/bot/attachment-support.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -46,28 +46,21 @@ describe("ordinary Telegram documents", () => {
     expect(documentPrompt(first, "检查是否联网")).toContain("检查是否联网");
     expect(documentPrompt(first)).toContain("不要自动执行或解压");
   });
-  it("rejects known oversized files before Telegram calls", async () => {
-    const client = api();
-    await expect(downloadDocument(client, "TEST_TOKEN", { file_id: "x", file_size: MAX_DOCUMENT_BYTES + 1 }, { chatId: 1 }, await root())).rejects.toThrow("20 MiB");
-    expect(client.getFile).not.toHaveBeenCalled();
-  });
-  it("checks Telegram metadata size before fetching", async () => {
-    const fetch = vi.fn();
-    vi.stubGlobal("fetch", fetch);
-    await expect(downloadDocument(api(MAX_DOCUMENT_BYTES + 1), "TEST_TOKEN", { file_id: "x" }, { chatId: 1 }, await root())).rejects.toThrow();
-    expect(fetch).not.toHaveBeenCalled();
-  });
-  it("enforces streamed size and removes partial files", async () => {
+  it("Telegram 允许下载时不额外拒绝超过旧 20 MiB 上限的文件", async () => {
     const directory = await root();
+    const bytes = 20 * 1024 * 1024 + 1;
+    const client = api(bytes);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(new ReadableStream({
       start(controller) {
-        controller.enqueue(new Uint8Array(MAX_DOCUMENT_BYTES));
+        controller.enqueue(new Uint8Array(bytes - 1));
         controller.enqueue(new Uint8Array(1));
         controller.close();
       },
-    }))));
-    await expect(downloadDocument(api(), "TEST_TOKEN", { file_id: "x", file_name: "x.zip" }, { chatId: 1 }, directory)).rejects.toThrow();
-    expect(await readdir(path.join(directory, "1_0"))).toEqual([]);
+    }), { headers: { "content-length": String(bytes) } })));
+    const result = await downloadDocument(client, "TEST_TOKEN", { file_id: "x", file_name: "x.zip", file_size: bytes }, { chatId: 1 }, directory);
+    expect(client.getFile).toHaveBeenCalledWith("x");
+    expect(result.bytes).toBe(bytes);
+    expect((await readFile(result.path)).length).toBe(bytes);
   });
   it("rejects truncated downloads and removes partial files", async () => {
     const directory = await root();

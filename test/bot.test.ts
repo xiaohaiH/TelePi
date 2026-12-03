@@ -4426,6 +4426,17 @@ describe("createBot", () => {
 		expect(pi.service.prompt).toHaveBeenCalledTimes(1);
 	});
 
+	it("Telegram 明确拒绝超大附件时提示单文件下载上限", async () => {
+		const { bot, pi, api } = setupBot();
+		api.getFile.mockRejectedValueOnce({ method: "getFile", error_code: 400, description: "Bad Request: file is too big", payload: "TEST_SECRET" });
+		await bot.handleUpdate(createDocumentUpdate({ message: {
+			document: { file_id: "large", file_unique_id: "large", file_name: "large.zip", mime_type: "application/zip" },
+		} }));
+		await vi.waitFor(() => expect(api.sendMessage.mock.calls.some(call => String(call[1]).includes("large.zip. 文件超过 Telegram Bot API 的单文件下载上限 (20 MB)"))).toBe(true));
+		expect(pi.service.prompt).not.toHaveBeenCalled();
+		expect(JSON.stringify(api.sendMessage.mock.calls)).not.toContain("TEST_SECRET");
+	});
+
 	it("passes a saved ZIP path, hash, size and caption into the active session", async () => {
 		const { bot, pi, api } = setupBot();
 		const saved = { path: "C:/attachments/file-123/hbb.zip", originalName: "hbb.zip", bytes: 128, sha256: "a".repeat(64) };
@@ -4502,6 +4513,7 @@ describe("createBot", () => {
 			expect(pi.service.prompt).not.toHaveBeenCalled();
 			expect(api.sendMessage.mock.calls.some((call) => String(call[1]).includes("附件下载失败"))).toBe(true);
 			expect(JSON.stringify(api.sendMessage.mock.calls)).not.toContain("TEST_SECRET");
+			expect(JSON.stringify(api.sendMessage.mock.calls)).not.toContain("单文件下载上限");
 		} finally { download.mockRestore(); }
 	});
 

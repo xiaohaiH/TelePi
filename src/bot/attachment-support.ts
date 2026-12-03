@@ -4,7 +4,12 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { Context } from "grammy";
 
-export const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
+export class DocumentTooLargeError extends Error {
+  constructor() {
+    super("Telegram Bot API 拒绝下载: 文件超过大小上限");
+  }
+}
+
 export interface TelegramDocument {
   file_id: string;
   file_size?: number;
@@ -35,18 +40,13 @@ export async function downloadDocument(
   scope: { chatId: number | string; messageThreadId?: number },
   storageRoot = path.join(homedir(), ".config", "telepi", "attachments"),
 ): Promise<SavedDocument> {
-  if ((document.file_size ?? 0) > MAX_DOCUMENT_BYTES) throw new Error("Document exceeds 20 MiB");
   let directory: string | undefined;
   try {
     const file = await api.getFile(document.file_id);
-    if (!file.file_path || (file.file_size ?? 0) > MAX_DOCUMENT_BYTES) throw new Error("Invalid file");
+    if (!file.file_path) throw new Error("Invalid file");
     const signal = AbortSignal.timeout(60_000);
     const response = await fetch(`https://api.telegram.org/file/bot${token}/${file.file_path}`, { signal });
     if (!response.ok || !response.body) throw new Error("Download failed");
-    if (Number(response.headers.get("content-length")) > MAX_DOCUMENT_BYTES) {
-      await response.body.cancel();
-      throw new Error("Document exceeds 20 MiB");
-    }
     const scopeName = `${scope.chatId}_${scope.messageThreadId ?? 0}`.replace(/[^a-zA-Z0-9_-]/g, "_");
     const parent = path.join(storageRoot, scopeName);
     await mkdir(parent, { recursive: true, mode: 0o700 });
@@ -58,7 +58,6 @@ export async function downloadDocument(
     try {
       for await (const chunk of response.body) {
         bytes += chunk.byteLength;
-        if (bytes > MAX_DOCUMENT_BYTES) throw new Error("Document exceeds 20 MiB");
         hash.update(chunk);
         await output.writeFile(chunk);
       }
@@ -68,10 +67,15 @@ export async function downloadDocument(
     if (document.file_size !== undefined && bytes !== document.file_size) throw new Error("Incomplete download");
     if (file.file_size !== undefined && bytes !== file.file_size) throw new Error("Incomplete download");
     return { path: destination, originalName: document.file_name ?? "attachment.bin", bytes, sha256: hash.digest("hex") };
-  } catch {
+  } catch (error) {
     if (directory) await rm(directory, { recursive: true, force: true }).catch(() => {});
-    // Telegram/HTTP errors may embed the bot token: do not expose their text or cause.
-    throw new Error("附件下载失败：请检查网络、文件大小（最多 20 MiB）后重新发送。未保留不完整文件。");
+    const telegram = error as { method?: string; error_code?: number; description?: string } | undefined;
+    if (telegram?.method === "getFile" && telegram.error_code === 400 &&
+        /^(?:Bad Request: )?file is too (?:big|large)\.?$/i.test(telegram.description ?? "")) {
+      throw new DocumentTooLargeError();
+    }
+    // Telegram 错误可能包含机器人凭据, 不透传原始错误或原因
+    throw new Error("附件下载失败: 未能下载或保存文件. 未保留不完整文件");
   }
 }
 

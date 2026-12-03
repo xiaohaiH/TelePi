@@ -241,7 +241,7 @@ node dist/send-file.js "$env:USERPROFILE\.config\telepi-windows\config.env" '你
 - 仍有上游运行和开发依赖的 npm audit 告警, 不自动 audit fix --force, 查看 `npm audit --omit=dev` 及迁移说明
 - 本地检查会加载已配置的扩展代码, 但不调用模型、不下载 Telegram 附件、不发起浏览器/Figma 操作
 - 保留上游可选语音依赖, `npm ci` 默认按平台尝试安装, `--ignore-scripts` 不运行安装脚本. `parakeet-coreml` 面向 Apple Silicon, Windows 的 Sherpa 原生包仍需单独确认可加载; 模型、ffmpeg 和云端转写认证另行配置, 不能把 npm 整体成功当作语音已可用
-- 文字等待队列不设条数上限, 同一话题仍按顺序处理. 附件队列仍为每个聊天/话题最多 10 个、全局最多 50 个
+- 文字和接收附件的等待队列不设条数上限. 附件仍按每个话题串行、全局最多 3 个并发下载, 不额外限制接收文件大小, 仍受 Telegram 云端 Bot API 的下载上限约束. Telegram 明确拒绝超大文件时单独提示 20 MB 下载上限, 不把其他错误误报为超限
 - 等待队列在内存中, 会占用进程内存, 重启不恢复等待任务. 已保存文件与 Pi 会话仍保留
 - 不自动签名、安装或执行用户上传的 IPA/ZIP, 附件只保存并按任务交给工具读取
 - 全新 Windows 引导安装、真实 Token 首配、Telegram 手机端显示和模型请求仍需实际验证, 不把模拟测试当端到端验证

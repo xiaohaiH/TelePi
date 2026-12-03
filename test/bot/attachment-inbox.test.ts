@@ -20,7 +20,7 @@ beforeEach(() => { vi.useFakeTimers(); queues = []; });
 afterEach(() => { for (const queue of queues) queue.close(); vi.useRealTimers(); });
 const tick = () => vi.advanceTimersByTimeAsync(100);
 
-describe("有界附件队列", () => {
+describe("附件接收队列", () => {
   it("三个同时上传按顺序保存并合为一个模型批次", async () => {
     const queue = inbox();
     const jobs = [job("one.txt"), job("two.log"), job("three.apk")];
@@ -76,17 +76,17 @@ describe("有界附件队列", () => {
       expect(vi.mocked(entry.deliver).mock.calls[0][0]).toHaveLength(1);
     }
   });
-  it("每目标上限包括正在下载的文件", async () => {
-    const queue = inbox({ maxPerTarget: 1 });
-    const first = job();
-    vi.mocked(first.save).mockImplementation(() => new Promise(() => {}));
-    expect(queue.enqueue(first)).toBe("queued");
-    expect(queue.enqueue(job("second"))).toBe("full");
-  });
-  it("全局上限覆盖不同聊天", () => {
-    const queue = inbox({ maxTotal: 1 });
-    expect(queue.enqueue(job("a", 1))).toBe("queued");
-    expect(queue.enqueue(job("b", 2))).toBe("full");
+  it("单话题超过 10 个、全局超过 50 个仍接收并按话题提交", async () => {
+    const queue = inbox();
+    const groups = [1, 2].map(thread => Array.from({ length: 30 }, (_, index) => job(`file-${index}`, 1, thread)));
+    for (const entry of groups.flat()) expect(queue.enqueue(entry)).toBe("queued");
+    expect(queue.size()).toBe(60);
+    await tick();
+    for (const group of groups) {
+      expect(group[0].deliver).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(group[0].deliver).mock.calls[0][0].map(value => value.saved.originalName)).toEqual(group.map((_, index) => `file-${index}`));
+    }
+    expect(queue.size()).toBe(0);
   });
   it("全局同时下载不超过配置上限", async () => {
     const queue = inbox({ maxDownloads: 2 });
@@ -125,7 +125,7 @@ describe("有界附件队列", () => {
     expect(a.deliver).not.toHaveBeenCalled();
     expect(b.deliver).toHaveBeenCalledTimes(1);
   });
-  it("提交异常不自动重试, 通知后释放队列名额", async () => {
+  it("提交异常不自动重试, 发出失败通知并结束任务", async () => {
     const queue = inbox();
     const entry = job();
     vi.mocked(entry.deliver).mockRejectedValue(new Error("ambiguous"));
@@ -142,14 +142,18 @@ describe("有界附件队列", () => {
     expect(entry.deliver).not.toHaveBeenCalled();
     expect(queue.size()).toBe(0);
   });
-  it("模型提交期间仍保留容量, 避免名额超限", async () => {
-    const queue = inbox({ maxPerTarget: 1 });
-    const entry = job();
+  it("模型提交期间仍接收后续附件, 完成后再提交下一批", async () => {
+    const queue = inbox();
+    const entry = job(); const second = job("second");
     let finish!: (value: boolean) => void;
     vi.mocked(entry.deliver).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
     queue.enqueue(entry); await tick();
-    expect(queue.enqueue(job("second"))).toBe("full");
+    expect(queue.enqueue(second)).toBe("queued");
+    await tick();
+    expect(second.acknowledge).toHaveBeenCalledTimes(1);
+    expect(second.deliver).not.toHaveBeenCalled();
     finish(true); await tick();
+    expect(second.deliver).toHaveBeenCalledTimes(1);
     expect(queue.size()).toBe(0);
   });
   it("批次保留每份说明和文件元数据", () => {
@@ -160,7 +164,7 @@ describe("有界附件队列", () => {
     expect(prompt).toContain("不自动执行或解压");
   });
   it("拒绝无效队列参数", () => {
-    expect(() => createAttachmentInbox({ maxTotal: 0 })).toThrow();
+    expect(() => createAttachmentInbox({ maxDownloads: 0 })).toThrow();
     expect(() => createAttachmentInbox({ retryMs: 0 })).toThrow();
   });
 });

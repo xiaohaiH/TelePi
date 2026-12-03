@@ -13,7 +13,7 @@ import { createSessionHistory, createHistoryKeyboard } from "./bot/session-histo
 import { activeSessionLabel } from "./bot/session-label.js";
 import { isQueueTaskId, renderQueuePages } from "./bot/queue-view.js";
 import { createAttachmentInbox, documentsPrompt } from "./bot/attachment-inbox.js";
-import { documentPrompt, downloadDocument } from "./bot/attachment-support.js";
+import { DocumentTooLargeError, documentPrompt, downloadDocument } from "./bot/attachment-support.js";
 import { readFile, unlink } from "node:fs/promises";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -1732,8 +1732,11 @@ export function createBot(
 					const name = escapeHTML(saved.originalName.replace(/[\x00-\x1f\x7f-\x9f]/g, "_").slice(0, 180));
 					await safeReply(ctx, `📎 已保存: ${name} (${saved.bytes} 字节). ${pending ? "等待本批文件接收完并在会话空闲时统一核对" : "队列已取消, 文件仅保留本机"}`);
 				},
-				failed: async () => {
-					await safeReply(ctx, `附件下载失败: ${requestedName}. 请检查网络、文件大小 (最多 20 MiB) 后重新发送. 其余文件继续处理`);
+				failed: async (error) => {
+					const reason = error instanceof DocumentTooLargeError
+						? "文件超过 Telegram Bot API 的单文件下载上限 (20 MB). 请压缩或分卷至上限以内后重发"
+						: "未能下载或保存文件. 请检查网络或本机存储后重试";
+					await safeReply(ctx, `附件下载失败: ${requestedName}. ${reason}. 此文件未提交, 其余附件继续处理`);
 				},
 				deliver: async (documents) => {
 					if (isBusy(target)) return false;
@@ -1745,7 +1748,7 @@ export function createBot(
 			});
 			await safeReply(ctx, queued === "queued"
 				? `📥 已排队: ${requestedName}. 保存成功后会逐一回执. /cancelattachments 可取消本聊天的等待队列`
-				: `附件队列已满或已关闭: ${requestedName} 尚未接收. 每聊天/话题最多 10 个、全局最多 50 个, 请稍后重发`);
+				: `附件队列已关闭: ${requestedName} 尚未接收, 请稍后重发`);
 			return;
 		}
 
