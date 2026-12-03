@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { PI_BUILTIN_COMMANDS, PI_BUILTIN_NAMES } from "../../src/pi-command-catalog.js";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 
 import {
@@ -287,14 +288,14 @@ describe("bot slash-command helpers", () => {
 			},
 		]);
 
-		expect(getCommandPickerFilterName("all")).toBe("All");
+		expect(getCommandPickerFilterName("all")).toBe("全部");
 		expect(getCommandPickerFilterName("telepi")).toBe("TelePi");
 		expect(getCommandPickerFilterName("pi")).toBe("Pi");
 
 		expect(getCommandPickerCounts(entries)).toEqual({
 			all: entries.length,
-			telepi: TELEPI_BOT_COMMANDS.length - 1,
-			pi: 2,
+			telepi: TELEPI_BOT_COMMANDS.filter(command => command.command !== "commands" && !PI_BUILTIN_NAMES.has(command.command)).length,
+			pi: PI_BUILTIN_COMMANDS.length + 2,
 		});
 
 		expect(
@@ -343,7 +344,7 @@ describe("bot slash-command helpers", () => {
 	});
 
 	it("builds chat-scoped commands for Telegram and filters unsupported or conflicting names", () => {
-		const longDescription = "x".repeat(400);
+		const longDescription = "中文".repeat(200);
 		const commands = buildChatScopedCommands([
 			{
 				name: "review",
@@ -372,10 +373,10 @@ describe("bot slash-command helpers", () => {
 		]);
 
 		expect(commands).toEqual([
-			...TELEPI_BOT_COMMANDS,
+			...buildChatScopedCommands([]),
 			{
 				command: "review",
-				description: `Pi: ${"x".repeat(251)}…`,
+				description: `${longDescription.slice(0, 255)}…`,
 			},
 		]);
 

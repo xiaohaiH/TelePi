@@ -2,6 +2,7 @@ import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { type Bot, type Context, InlineKeyboard } from "grammy";
 
 import { escapeHTML } from "../format.js";
+import { isPiLocalOnlyCommand } from "../pi-command-catalog.js";
 import type { PiSessionContext, PiSessionService } from "../pi-session.js";
 import { KEYBOARD_PAGE_SIZE, NOOP_PAGE_CALLBACK_DATA } from "./keyboard.js";
 import {
@@ -55,11 +56,11 @@ export function renderCommandPickerState(
 
 	if (totalPages > 1) {
 		if (page > 0) {
-			keyboard.text("◀️ Prev", `cmd_page_${page - 1}`);
+			keyboard.text("◀️ 上一页", `cmd_page_${page - 1}`);
 		}
 		keyboard.text(`${page + 1}/${totalPages}`, NOOP_PAGE_CALLBACK_DATA);
 		if (page < totalPages - 1) {
-			keyboard.text("Next ▶️", `cmd_page_${page + 1}`);
+			keyboard.text("下一页 ▶️", `cmd_page_${page + 1}`);
 		}
 		keyboard.row();
 	}
@@ -78,13 +79,13 @@ export function renderCommandPickerState(
 
 	const summary =
 		filteredEntries.length === 0
-			? `No ${getCommandPickerFilterName(picker.filter)} commands available.`
-			: `Showing ${page * KEYBOARD_PAGE_SIZE + 1}-${page * KEYBOARD_PAGE_SIZE + pageEntries.length} of ${filteredEntries.length} ${getCommandPickerFilterName(picker.filter)} commands.`;
+			? `暂无 ${getCommandPickerFilterName(picker.filter)} 命令`
+			: `显示第 ${page * KEYBOARD_PAGE_SIZE + 1}-${page * KEYBOARD_PAGE_SIZE + pageEntries.length} 项, 共 ${filteredEntries.length} 项 ${getCommandPickerFilterName(picker.filter)} 命令`;
 
 	const plainLines = [
-		"Command picker",
-		`Filter: ${getCommandPickerFilterName(picker.filter)}`,
-		`Page: ${page + 1}/${totalPages}`,
+		"命令菜单",
+		`筛选: ${getCommandPickerFilterName(picker.filter)}`,
+		`页码: ${page + 1}/${totalPages}`,
 		summary,
 		"",
 		...(pageEntries.length > 0
@@ -97,17 +98,17 @@ export function renderCommandPickerState(
 				})
 			: [
 					picker.filter === "pi"
-						? "No Pi commands found in this session."
-						: "No commands found for this filter.",
+						? "当前会话没有 Pi 命令"
+						: "当前筛选没有命令",
 				]),
 		"",
-		"Tap a button below to run a command.",
+		"点击下方按钮执行命令",
 	];
 
 	const htmlLines = [
-		"<b>Command picker</b>",
-		`<i>Filter:</i> <b>${escapeHTML(getCommandPickerFilterName(picker.filter))}</b>`,
-		`<i>Page:</i> ${page + 1}/${totalPages}`,
+		"<b>命令菜单</b>",
+		`<i>筛选:</i> <b>${escapeHTML(getCommandPickerFilterName(picker.filter))}</b>`,
+		`<i>页码:</i> ${page + 1}/${totalPages}`,
 		`<i>${escapeHTML(summary)}</i>`,
 		"",
 		...(pageEntries.length > 0
@@ -118,11 +119,11 @@ export function renderCommandPickerState(
 				)
 			: [
 					picker.filter === "pi"
-						? "<i>No Pi commands found in this session.</i>"
-						: "<i>No commands found for this filter.</i>",
+						? "<i>当前会话没有 Pi 命令</i>"
+						: "<i>当前筛选没有命令</i>",
 				]),
 		"",
-		"Tap a button below to run a command.",
+		"点击下方按钮执行命令",
 	];
 
 	return {
@@ -152,6 +153,7 @@ export function createCommandPickerHandlers(deps: {
 		userText: string,
 		preloadedSlashCommands?: SlashCommandInfo[],
 	) => Promise<boolean>;
+	runPiResourceCommand?: (ctx: Context, target: PiSessionContext, commandText: string) => Promise<void>;
 	runTelePiPickerCommand: (
 		ctx: Context,
 		target: PiSessionContext,
@@ -224,7 +226,7 @@ export function createCommandPickerHandlers(deps: {
 		try {
 			slashCommands = await piSession.listSlashCommands();
 		} catch (error) {
-			const failure = renderPrefixedError("Failed to load commands", error);
+			const failure = renderPrefixedError("无法加载命令", error);
 			if (options?.messageId) {
 				await safeEditMessage(target, options.messageId, failure.text, {
 					fallbackText: failure.fallbackText,
@@ -290,7 +292,7 @@ export function createCommandPickerHandlers(deps: {
 
 		const activePicker = getPendingCommandPicker(target, messageId);
 		if (!activePicker) {
-			await ctx.answerCallbackQuery({ text: "Expired, run /commands again" });
+			await ctx.answerCallbackQuery({ text: "菜单已过期, 请重新发送 /commands" });
 			return;
 		}
 
@@ -318,7 +320,7 @@ export function createCommandPickerHandlers(deps: {
 
 		const activePicker = getPendingCommandPicker(target, messageId);
 		if (!activePicker) {
-			await ctx.answerCallbackQuery({ text: "Expired, run /commands again" });
+			await ctx.answerCallbackQuery({ text: "菜单已过期, 请重新发送 /commands" });
 			return;
 		}
 
@@ -329,7 +331,7 @@ export function createCommandPickerHandlers(deps: {
 		pendingCommandPickers.set(activePicker.contextKey, activePicker.picker);
 
 		await ctx.answerCallbackQuery({
-			text: `Showing ${getCommandPickerFilterName(filter)} commands`,
+			text: `显示 ${getCommandPickerFilterName(filter)} 命令`,
 		});
 		await safeEditMessage(target, messageId, rendered.text, {
 			fallbackText: rendered.fallbackText,
@@ -349,35 +351,37 @@ export function createCommandPickerHandlers(deps: {
 
 		const activePicker = getPendingCommandPicker(target, messageId);
 		if (!activePicker) {
-			await ctx.answerCallbackQuery({ text: "Expired, run /commands again" });
+			await ctx.answerCallbackQuery({ text: "菜单已过期, 请重新发送 /commands" });
 			return;
 		}
 
 		const entry = activePicker.picker.entries.find((item) => item.id === index);
 		if (!entry) {
-			await ctx.answerCallbackQuery({ text: "Expired, run /commands again" });
+			await ctx.answerCallbackQuery({ text: "菜单已过期, 请重新发送 /commands" });
 			return;
 		}
 
 		if (entry.kind === "pi") {
 			if (isBusy(target)) {
 				await ctx.answerCallbackQuery({
-					text: "Wait for the current prompt to finish",
+					text: "请等待当前任务结束",
 				});
 				return;
 			}
 
 			pendingCommandPickers.delete(activePicker.contextKey);
 			await ctx.answerCallbackQuery({
-				text: `Running ${trimLine(entry.commandText, 32)}`,
+				text: `正在执行 ${trimLine(entry.commandText, 32)}`,
 			});
-			await handleUserPrompt(ctx, target, entry.commandText);
+			if (entry.source === "builtin" || isPiLocalOnlyCommand(entry.name)) await runTelePiPickerCommand(ctx, target, entry.name);
+			else if (deps.runPiResourceCommand) await deps.runPiResourceCommand(ctx, target, entry.commandText);
+			else await handleUserPrompt(ctx, target, entry.commandText);
 			return;
 		}
 
 		pendingCommandPickers.delete(activePicker.contextKey);
 		await ctx.answerCallbackQuery({
-			text: `Opening ${trimLine(entry.commandText, 32)}`,
+			text: `正在打开 ${trimLine(entry.commandText, 32)}`,
 		});
 		await runTelePiPickerCommand(ctx, target, entry.command);
 	});

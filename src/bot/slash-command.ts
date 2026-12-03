@@ -1,4 +1,6 @@
+import { TELEPI_BOT_COMMANDS_ZH, localizePiCommandDescription } from "./command-menu-zh.js";
 import { readFileSync } from "node:fs";
+import { PI_BUILTIN_COMMANDS, PI_BUILTIN_NAMES, isPiLocalOnlyCommand } from "../pi-command-catalog.js";
 
 import {
 	parseFrontmatter,
@@ -7,29 +9,7 @@ import {
 
 import { trimLine } from "./message-rendering.js";
 
-export const TELEPI_BOT_COMMANDS = [
-	{ command: "start", description: "Welcome and session info" },
-	{ command: "help", description: "Show commands and usage tips" },
-	{ command: "commands", description: "Browse TelePi and Pi commands" },
-	{ command: "new", description: "Start a new session" },
-	{ command: "retry", description: "Retry the last prompt in this chat/topic" },
-	{ command: "handback", description: "Hand session back to Pi CLI" },
-	{ command: "abort", description: "Cancel current operation" },
-	{ command: "session", description: "Current session details" },
-	{
-		command: "sessions",
-		description: "List and switch sessions (or /sessions <path|id>)",
-	},
-	{ command: "context", description: "Show context usage and session stats" },
-	{ command: "model", description: "Switch AI model" },
-	{ command: "thinking", description: "Set thinking level" },
-	{ command: "tree", description: "View and navigate the session tree" },
-	{ command: "branch", description: "Navigate to a tree entry (/branch <id>)" },
-	{
-		command: "label",
-		description: "Label an entry (/label [name] or /label <id> <name>)",
-	},
-] as const;
+export const TELEPI_BOT_COMMANDS = [...TELEPI_BOT_COMMANDS_ZH, { command: "notifications", description: "开启或关闭本聊天的任务完成通知" }] as const;
 
 export const TELEPI_LOCAL_COMMAND_NAMES = new Set<string>([
 	...TELEPI_BOT_COMMANDS.map((command) => command.command),
@@ -313,7 +293,7 @@ export function getCommandPickerFilterName(
 			return "Pi";
 		case "all":
 		default:
-			return "All";
+			return "全部";
 	}
 }
 
@@ -343,7 +323,7 @@ export function buildCommandPickerEntries(
 ): CommandPickerEntry[] {
 	const getSlashCommandArgumentHint = createSlashCommandArgumentHintResolver();
 	const telepiEntries = TELEPI_BOT_COMMANDS.filter(
-		(command) => command.command !== "commands",
+		(command) => command.command !== "commands" && !PI_BUILTIN_NAMES.has(command.command),
 	).map((command, index) => ({
 		id: index,
 		kind: "telepi" as const,
@@ -353,17 +333,24 @@ export function buildCommandPickerEntries(
 		commandText: `/${command.command}`,
 	}));
 
-	const piEntries = slashCommands.map((command, index) => ({
-		id: telepiEntries.length + index,
+	const builtins = PI_BUILTIN_COMMANDS.map(command => ({
+		name: command.name,
+		description: `${isPiLocalOnlyCommand(command.name) ? "本机处理: " : ""}${localizePiCommandDescription(command.name, command.description)}`,
+		label: `⚡ /${command.name}${command.argumentHint ? ` ${command.argumentHint}` : ""}`,
+		source: "builtin",
+	}));
+	const piEntries = slashCommands.filter(command => !PI_BUILTIN_NAMES.has(command.name) && !TELEPI_LOCAL_COMMAND_NAMES.has(command.name)).map((command, index) => ({
+		id: telepiEntries.length + builtins.length + index,
 		kind: "pi" as const,
 		name: command.name,
-		description: command.description ?? command.source,
+		description: `${isPiLocalOnlyCommand(command.name) ? "本机处理: " : ""}${localizePiCommandDescription(command.name, command.description)}`,
 		label: getPiSlashCommandLabel(command, getSlashCommandArgumentHint),
 		commandText: `/${command.name}`,
 		source: command.source,
 	}));
 
-	return [...telepiEntries, ...piEntries];
+	const builtinEntries: CommandPickerEntry[] = builtins.map((command, index) => ({ ...command, id: telepiEntries.length + index, kind: "pi", commandText: `/${command.name}` }));
+	return [...telepiEntries, ...builtinEntries, ...piEntries];
 }
 
 function isTelegramNativeCommandName(name: string): boolean {
@@ -380,8 +367,8 @@ export function buildChatScopedCommands(
 		}));
 	const seen = new Set(TELEPI_LOCAL_COMMAND_NAMES);
 
-	for (const slashCommand of slashCommands) {
-		const name = slashCommand.name.replace(/^\/+/, "").trim().toLowerCase();
+	for (const slashCommand of [...PI_BUILTIN_COMMANDS, ...slashCommands]) {
+		const name = slashCommand.name.replace(/^\/+/, "").trim();
 		if (!isTelegramNativeCommandName(name) || seen.has(name)) {
 			continue;
 		}
@@ -390,7 +377,7 @@ export function buildChatScopedCommands(
 		commands.push({
 			command: name,
 			description: trimLine(
-				`Pi: ${slashCommand.description ?? slashCommand.source}`,
+				`${isPiLocalOnlyCommand(name) ? "本机处理: " : ""}${localizePiCommandDescription(name, slashCommand.description)}`,
 				256,
 			),
 		});

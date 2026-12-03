@@ -1,8 +1,10 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type {
-	ModelRegistry,
-	SettingsManager,
+import {
+	type ModelRegistry,
+	type ModelRuntime,
+	type SettingsManager,
+	resolveModelScopeWithDiagnostics,
 } from "@earendil-works/pi-coding-agent";
 import { minimatch } from "minimatch";
 
@@ -12,6 +14,8 @@ export interface ScopedModelOption {
 }
 
 const THINKING_LEVELS = new Set<ThinkingLevel>([
+	"off",
+	"max",
 	"minimal",
 	"low",
 	"medium",
@@ -22,12 +26,15 @@ const THINKING_LEVELS = new Set<ThinkingLevel>([
 export async function resolveScopedModels(
 	settingsManager: SettingsManager,
 	modelRegistry: ModelRegistry,
+	modelRuntime?: ModelRuntime,
 ): Promise<ScopedModelOption[]> {
 	const patterns = settingsManager.getEnabledModels();
 	if (!patterns || patterns.length === 0) {
 		return [];
 	}
 
+	// 真实运行直接复用 SDK 的解析规则, 保留旧注册表入口用于兼容宿主
+	if (modelRuntime) return (await resolveModelScopeWithDiagnostics(patterns, modelRuntime)).scopedModels;
 	const availableModels = await modelRegistry.getAvailable();
 	const scopedModels: ScopedModelOption[] = [];
 

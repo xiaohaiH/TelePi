@@ -53,10 +53,14 @@ describe("bot message rendering helpers", () => {
     expect(renderSessionInfoHTML(info)).toContain("<code>/tmp/session.jsonl</code>");
 
     expect(renderHelpPlain(info)).toContain("/commands — browse TelePi and Pi commands");
-    expect(renderHelpPlain(info)).toContain("/thinking — set thinking level");
+    expect(renderHelpPlain(info)).toContain("/thinking [level]");
+    expect(renderHelpPlain(info)).toContain("/resume [path|id]");
+    expect(renderHelpPlain(info)).toContain("/new --workspace");
     expect(renderHelpPlain(info)).toContain("Each Telegram chat/topic has its own Pi session");
     expect(renderHelpHTML(info)).toContain("<code>/sessions &lt;path|id&gt;</code>");
-    expect(renderHelpHTML(info)).toContain("<code>/thinking</code> — set thinking level");
+    expect(renderHelpHTML(info)).toContain("<code>/thinking [level]</code>");
+    expect(renderHelpHTML(info)).toContain("/export");
+    expect(renderHelpHTML(info)).toContain("本机处理");
     expect(renderHelpHTML(info)).toContain("<b>Notes</b>");
   });
 

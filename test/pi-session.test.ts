@@ -957,6 +957,57 @@ describe("PiSessionService", () => {
 		expect(mockState.createAgentSession).toHaveBeenCalledTimes(2);
 	});
 
+	it("导入委托运行时, 替换实例后恢复扩展和订阅", async () => {
+		const service = await PiSessionService.create(createConfig());
+		const previous = mockState.createdSessions[0]!.session;
+		const runtime = mockState.createdRuntimes[0]!.runtime;
+		const bindings = { uiContext: { notify: vi.fn() } } as any;
+		await service.bindExtensions(bindings);
+		service.subscribe({ onTextDelta: vi.fn(), onToolStart: vi.fn(), onToolUpdate: vi.fn(), onToolEnd: vi.fn(), onAgentEnd: vi.fn() });
+		runtime.importFromJsonl = vi.fn(async () => runtime.newSession());
+		expect(await service.importSession("/input.jsonl")).toEqual({ cancelled: false });
+		expect(runtime.importFromJsonl).toHaveBeenCalledWith("/input.jsonl");
+		expect(runtime.switchSession).not.toHaveBeenCalled();
+		const next = mockState.createdSessions[1]!.session;
+		expect(service.getSession()).toBe(next); expect(next.bindExtensions).toHaveBeenCalledWith(bindings);
+		expect(mockState.getSubscriber(previous)).toBeUndefined(); expect(mockState.getSubscriber(next)).toBeTypeOf("function");
+	});
+
+	it("模型范围用真实 SDK 解析 max, 无匹配不保存, 清除和持久化完成后才应用", async () => {
+		const service = await PiSessionService.create(createConfig()); const session = mockState.createdSessions[0]!.session;
+		const manager = { setEnabledModels: vi.fn(), flush: vi.fn(async () => {}), drainErrors: vi.fn(() => []) };
+		session.settingsManager = manager; session.setScopedModels = vi.fn();
+		await service.setModelScope(["openai/*:max"]);
+		expect(manager.setEnabledModels).toHaveBeenCalledWith(["openai/*:max"]); expect(manager.flush).toHaveBeenCalledOnce();
+		expect(session.setScopedModels).toHaveBeenCalledWith([{ model: mockState.models[1], thinkingLevel: "max" }]);
+		manager.setEnabledModels.mockClear(); session.setScopedModels.mockClear();
+		await expect(service.setModelScope(["absent-provider/*"])).rejects.toThrow("没有匹配项"); expect(manager.setEnabledModels).not.toHaveBeenCalled();
+		await service.setModelScope(undefined); expect(manager.setEnabledModels).toHaveBeenCalledWith(undefined); expect(session.setScopedModels).toHaveBeenCalledWith([]);
+		session.setScopedModels.mockClear(); manager.flush.mockRejectedValueOnce(new Error("存储错误"));
+		await expect(service.setModelScope(["openai/*"])).rejects.toThrow("存储错误"); expect(session.setScopedModels).not.toHaveBeenCalled();
+	});
+
+	it("思考候选优先读取 SDK 动态能力而不是旧静态列表", async () => {
+		const service = await PiSessionService.create(createConfig()); const session = mockState.createdSessions[0]!.session;
+		session.getAvailableThinkingLevels = vi.fn(() => ["off", "max"]);
+		expect(service.getThinkingLevels()).toEqual(["off", "max"]);
+		service.setThinkingLevel("max"); expect(session.setThinkingLevel).toHaveBeenCalledWith("max");
+		expect(() => service.setThinkingLevel("high")).toThrow("not supported");
+	});
+
+	it("扩展补全保留大小写和命名空间, 丢弃坏数据并限制候选数量", async () => {
+		const service = await PiSessionService.create(createConfig()); const session = mockState.createdSessions[0]!.session;
+		const completions = vi.fn().mockResolvedValue([null, {}, { value: " " }, { value: "bad" + String.fromCharCode(10) + "value" }, { value: "status", label: "状态" }, { value: "tabs", label: {} }]);
+		session.extensionRunner.getCommand = vi.fn(() => ({ getArgumentCompletions: completions }));
+		expect(await service.getCommandArgumentCompletions("MyCmd:1", "ta")).toEqual([{ value: "status", label: "状态" }, { value: "tabs", label: "tabs" }]);
+		expect(session.extensionRunner.getCommand).toHaveBeenCalledWith("MyCmd:1"); expect(completions).toHaveBeenCalledWith("ta");
+		completions.mockResolvedValue(Array.from({ length: 300 }, (_, index) => ({ value: String(index) })));
+		expect(await service.getCommandArgumentCompletions("MyCmd:1")).toHaveLength(256);
+		completions.mockRejectedValue(new Error("补全失败")); expect(await service.getCommandArgumentCompletions("MyCmd:1")).toEqual([]);
+		session.extensionRunner.getCommand.mockImplementation(() => { throw new Error("资源已失效"); });
+		expect(await service.getCommandArgumentCompletions("MyCmd:1")).toEqual([]);
+	});
+
 	it("forwards runtime new-session options and rebinds extensions and subscriptions after replacement", async () => {
 		const service = await PiSessionService.create(createConfig());
 		const initialSession = mockState.createdSessions[0]?.session;

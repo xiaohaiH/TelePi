@@ -1,9 +1,25 @@
+import { renderCopyableQueuePages } from "./bot/queue-copy.js";
+import { createTaskNotificationControls } from "./bot/task-notification-controls.js";
+import { isAutomaticTelegramUpdate } from "./bot/authorization-events.js";
+import { shareConversationQueue, shareConversationState } from "./bot/conversation-queue.js";
+import { createSessionBrowser } from "./bot/session-browser.js";
+import { createSessionWindows } from "./bot/session-windows.js";
+import { registerUnboundSessionWindowGuard } from "./bot/unbound-session-window.js";
+import { createPiBuiltinCommandHandlers } from "./bot/pi-builtin-commands.js";
+import { isPiBuiltinCommand, isPiLocalOnlyCommand } from "./pi-command-catalog.js";
+import { createDocumentSender } from "./bot/outbound-document.js";
+import { createPrivateHistoryTopics } from "./bot/private-history-topics.js";
+import { createSessionHistory, createHistoryKeyboard } from "./bot/session-history.js";
+import { activeSessionLabel } from "./bot/session-label.js";
+import { isQueueTaskId, renderQueuePages } from "./bot/queue-view.js";
+import { createAttachmentInbox, documentsPrompt } from "./bot/attachment-inbox.js";
+import { documentPrompt, downloadDocument } from "./bot/attachment-support.js";
 import { readFile, unlink } from "node:fs/promises";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import { autoRetry } from "@grammyjs/auto-retry";
-import { Bot, type Context, InlineKeyboard } from "grammy";
+import { Api as TelegramFileApi, Bot, type Context, InlineKeyboard } from "grammy";
 import {
 	COMMAND_MENU_CALLBACK_PREFIX,
 	isStaleCallbackQueryError,
@@ -43,7 +59,6 @@ import {
 	getTelepiNativeCommandMenu,
 	normalizeSlashCommand,
 	rewriteSlashCommandForTelegram,
-	TELEPI_BOT_COMMANDS,
 	TELEPI_LOCAL_COMMAND_NAMES,
 	type TelepiNativeCommandMenu,
 } from "./bot/slash-command.js";
@@ -167,14 +182,19 @@ export function createBot(
 	const chatScopedCommandSignatures = new Map<TelegramChatId, string>();
 	let nextCommandMenuToken = 0;
 
+	// telepi-windows-native-chat-v1: SDK 身份和队列归源, 回复目标保持原 Telegram 话题
+	let resolveConversationTarget: (target: PiSessionContext) => PiSessionContext | undefined = target => target;
 	const getContextKey = (target: PiSessionContext): ContextKey =>
-		getPiSessionContextKey(target);
-	const getExistingSession = (
-		target: PiSessionContext,
-	): PiSessionService | undefined => sessionRegistry.get(target);
-	const getOrCreateSession = async (
-		target: PiSessionContext,
-	): Promise<PiSessionService> => sessionRegistry.getOrCreate(target);
+		getPiSessionContextKey(resolveConversationTarget(target) ?? target);
+	const getExistingSession = (target: PiSessionContext): PiSessionService | undefined => {
+		const source = resolveConversationTarget(target);
+		return source ? sessionRegistry.get(source) : undefined;
+	};
+	const getOrCreateSession = async (target: PiSessionContext): Promise<PiSessionService> => {
+		const source = resolveConversationTarget(target);
+		if (!source) throw new Error("绑定的原会话未恢复或已切换, 未创建新会话");
+		return sessionRegistry.getOrCreate(source);
+	};
 
 	const extensionDialogs = createExtensionDialogManager({
 		getContextKey,
@@ -325,9 +345,9 @@ export function createBot(
 
 		await safeReply(
 			ctx,
-			`<b>${escapeHTML(menu.title)}</b>\nChoose a command to run:`,
+			`<b>${escapeHTML(menu.title)}</b>\n请选择要执行的命令:`,
 			{
-				fallbackText: `${menu.title}\nChoose a command to run:`,
+				fallbackText: `${menu.title}\n请选择要执行的命令:`,
 				replyMarkup: keyboard,
 			},
 			target,
@@ -388,7 +408,7 @@ export function createBot(
 
 	const isBusy = (target: PiSessionContext): boolean => {
 		const piSession = getExistingSession(target);
-		return chatState.isLocallyBusy(target) || piSession?.isStreaming() === true;
+		return chatState.isLocallyBusy(resolveConversationTarget(target) ?? target) || piSession?.isStreaming() === true;
 	};
 
 	const sendBusyReply = async (ctx: Context): Promise<void> => {
@@ -488,6 +508,8 @@ export function createBot(
 	};
 
 	bot.use(async (ctx, next) => {
+		// telepi-windows-auth-events-v1: 自动话题事件不参与用户权限提示, 白名单仍校验真实操作
+		if (isAutomaticTelegramUpdate(ctx)) return;
 		const fromId = ctx.from?.id;
 		if (!fromId || !config.telegramAllowedUserIdSet.has(fromId)) {
 			if (ctx.callbackQuery) {
@@ -502,6 +524,54 @@ export function createBot(
 
 		await next();
 	});
+
+	// 独立窗口模式中先核对关联, 防止丢失映射的旧话题被当成新模型会话
+	registerUnboundSessionWindowGuard(bot, {
+		enabled: process.env.TELEPI_HISTORY_TOPICS === "1",
+		isAssociated: (target, botId) => sessionWindows.hasBinding(target, botId)
+			|| privateHistoryTopics.hasBinding(target, botId)
+			|| sessionRegistry.get(target)?.hasActiveSession() === true,
+	});
+
+	// telepi-windows-task-notifications-v2: 白名单之后注册通知开关, 不进入模型或任务队列
+	const taskNotificationControls = createTaskNotificationControls(bot, undefined, target => getExistingSession(target)?.getInfo().sessionId, (ctx, target) => sessionWindows.showNotification(ctx, target.threadId, target.sessionKey, target.refresh));
+	// telepi-windows-session-windows-v1: 列表与各聊天分离, 聊天窗口独占自己的会话
+	const sessionWindows = createSessionWindows({
+		bot, enabled: process.env.TELEPI_HISTORY_TOPICS === "1",
+		getExistingSession: target => sessionRegistry.get(target),
+		getOrCreateSession: target => sessionRegistry.getOrCreate(target),
+		isBusy,
+		activate: async (target, item) => {
+			let service = sessionRegistry.claimSession(target, item.id, item.path, source => {
+				if (isBusy(source)) return false;
+				clearContextPickers(getContextKey(source));
+				clearContextPromptMemory(source);
+				return true;
+			});
+			if (!service) {
+				service = await sessionRegistry.getOrCreate(target);
+				const info = await service.switchSession(item.path, item.cwd);
+				if (info.cancelled) { sessionRegistry.remove(target); throw new Error("会话打开已取消"); }
+			}
+			await refreshChatScopedCommands(target, service);
+			return service;
+		},
+	});
+	const stopBeforeSessionWindows = bot.stop.bind(bot);
+	bot.stop = async () => {
+		sessionWindows.close();
+		await stopBeforeSessionWindows();
+	};
+
+	// telepi-windows-private-history-v1: 授权后拦截只读话题, 不让输入进入模型/附件队列
+	const privateHistoryTopics = createPrivateHistoryTopics({
+		bot, getExistingSession, enabled: process.env.TELEPI_HISTORY_TOPICS === "1",
+	});
+	const stopBeforePrivateHistory = bot.stop.bind(bot);
+	bot.stop = async () => {
+		privateHistoryTopics.close();
+		await stopBeforePrivateHistory();
+	};
 
 	const chatTaskRunner = createChatTaskRunner({
 		beginProcessing: (target, promptText) =>
@@ -519,6 +589,10 @@ export function createBot(
 		},
 	});
 
+	resolveConversationTarget = target => privateHistoryTopics.resolveTarget(target);
+	Object.assign(chatTaskRunner, shareConversationQueue(chatTaskRunner, target => resolveConversationTarget(target)));
+	Object.assign(chatState, shareConversationState(chatState, target => resolveConversationTarget(target)));
+
 	const handleUserPrompt = createPromptHandler({
 		bot,
 		toolVerbosity: config.toolVerbosity,
@@ -531,6 +605,9 @@ export function createBot(
 		refreshChatScopedCommands,
 		extensionDialogs,
 		sendBusyReply,
+		sendCompletion: taskNotificationControls.send,
+		canReplaceSession: target => !isFixedWindow(target, bot.botInfo?.id ?? 0),
+		onSessionReplaced: target => { clearContextPickers(getContextKey(target)); clearContextPromptMemory(target); },
 	});
 
 	if (config.promptInboxDir) {
@@ -571,6 +648,7 @@ export function createBot(
 		isBusy,
 		handleUserPrompt,
 		runTelePiPickerCommand,
+		runPiResourceCommand,
 		safeReply,
 		safeEditMessage: (target, messageId, text, options) =>
 			safeEditMessage(bot, target, messageId, text, options),
@@ -606,7 +684,12 @@ export function createBot(
 	});
 	const { handleContextCommand } = contextCommandHandlers;
 
+	const showSwitchedHistory = async (ctx: Context, target: PiSessionContext) => {
+		await sessionHistory.show(ctx, target);
+		await privateHistoryTopics.show(ctx);
+	};
 	const sessionCommandHandlers = createSessionCommandHandlers({
+		showSwitchedHistory,
 		getContextKey,
 		getOrCreateSession,
 		getExistingSession,
@@ -635,6 +718,17 @@ export function createBot(
 	});
 	const { handleSessionsCommand, handleNewCommand, handleHandbackCommand } =
 		sessionCommandHandlers;
+
+	const sessionBrowser = process.env.TELEPI_HISTORY_TOPICS === "1" ? createSessionBrowser({
+		bot, getOrCreateSession, isBusy,
+		listTarget: (ctx, target) => sessionWindows.listTarget(ctx, target),
+		isListTarget: target => sessionWindows.isListTarget(target),
+		itemUrl: (ctx, item) => sessionWindows.entryUrl(ctx, item),
+		select: async (ctx, target, item, refreshHistory) => {
+			if (ctx.chat?.type === "private") return await sessionWindows.open(ctx, item, refreshHistory);
+			else await handleSessionsCommand(ctx, target, "/sessions " + item.path);
+		},
+	}) : undefined;
 
 	const modelCommandHandlers = createModelCommandHandlers({
 		getContextKey,
@@ -675,6 +769,7 @@ export function createBot(
 	const handleThinkingCommand = async (
 		ctx: Context,
 		target: PiSessionContext,
+		commandText?: string,
 	): Promise<void> => {
 		const piSession = await ensureActiveSession(ctx, target);
 		if (!piSession) return;
@@ -690,6 +785,16 @@ export function createBot(
 			return;
 		}
 
+		const requested = (commandText ?? ctx.message?.text ?? "/thinking").replace(/^\/thinking(?:@[A-Za-z0-9_]+)?(?:\s|$)/, "").trim();
+		if (requested) {
+			const level = levels.find(item => item === requested);
+			if (!level) { await safeReply(ctx, `当前模型支持: ${levels.join(", ")}`, undefined, target); return; }
+			if (isBusy(target)) { await safeReply(ctx, "当前任务尚未结束, 未修改思考级别", undefined, target); return; }
+			piSession.setThinkingLevel(level);
+			pendingThinkingPicks.delete(getContextKey(target));
+			await safeReply(ctx, `Thinking level: ${level}`, undefined, target);
+			return;
+		}
 		const current = piSession.getThinkingLevel();
 		const chatTopicKey = getContextKey(target);
 		const { sessionId, model } = piSession.getInfo();
@@ -713,11 +818,28 @@ export function createBot(
 		);
 	};
 
+	const isFixedWindow = (target: PiSessionContext, botId: number) => target.messageThreadId !== undefined
+		&& ((sessionWindows.hasBinding(target, botId) && !sessionWindows.isListTarget(target)) || privateHistoryTopics.hasBinding(target, botId));
+	const piBuiltinCommands = createPiBuiltinCommandHandlers({
+		getOrCreateSession, getExistingSession, isBusy, isFixedWindow, dialogs: extensionDialogs,
+		begin: target => chatState.beginSwitching(target),
+		end: target => chatState.endSwitching(target),
+		reply: (ctx, target, text) => safeReply(ctx, escapeHTML(text), { fallbackText: text }, target),
+		refresh: (target, service) => refreshChatScopedCommands(target, service),
+		onSessionReplaced: target => { clearContextPickers(getContextKey(target)); clearContextPromptMemory(target); },
+		surfaceDiagnostics: surfaceStartupErrorDiagnostics,
+		sendFile: async (target, file) => { await createDocumentSender(new TelegramFileApi(bot.token, { timeoutSeconds: 60 }), target)(file); },
+	});
+
 	async function runTelePiPickerCommand(
 		ctx: Context,
 		target: PiSessionContext,
 		command: string,
 	): Promise<void> {
+		if (ctx.chat?.type === "private" && ["new", "tree", "handback"].includes(command) && isFixedWindow(target, ctx.me.id)) {
+			await safeReply(ctx, "此窗口固定对应一个会话, 请回主聊天操作, 再通过 /resume 或 /sessions 打开窗口", undefined, target);
+			return;
+		}
 		switch (command) {
 			case "start":
 				await handleStartCommand(ctx, target);
@@ -726,16 +848,19 @@ export function createBot(
 				await handleHelpCommand(ctx, target);
 				return;
 			case "abort":
+				chatTaskRunner.clearPending(target, true);
 				await handleAbortCommand(ctx, target);
 				return;
 			case "session":
 				await handleSessionCommand(ctx, target);
 				return;
 			case "sessions":
-				await handleSessionsCommand(ctx, target, "/sessions");
+			case "resume":
+				if (sessionBrowser) await sessionBrowser.open(ctx);
+				else await handleSessionsCommand(ctx, target, "/sessions");
 				return;
 			case "new":
-				await handleNewCommand(ctx, target);
+				await piBuiltinCommands.run(ctx, target, "new");
 				return;
 			case "handback":
 				await handleHandbackCommand(ctx, target);
@@ -768,15 +893,26 @@ export function createBot(
 			case "retry":
 				await handleRetryCommand(ctx, target);
 				return;
+			case "queue":
+				await showMessageQueue(ctx, target);
+				return;
+			case "clearqueue":
+				await clearMessageQueue(ctx, target);
+				return;
+			case "removequeue":
+				await removeMessageQueue(ctx, target, "");
+				return;
+			case "cancelattachments":
+				await safeReply(ctx, `已取消当前聊天/话题中 ${attachmentInbox.clear(target)} 个待处理附件. 已保存文件保留, 已开始的模型任务请使用 /abort 停止`);
+				return;
+			case "history":
+				await sessionHistory.show(ctx, target);
+				return;
+			case "notifications":
+				await taskNotificationControls.showPanel(target.chatId, getExistingSession(target)?.getInfo().sessionId);
+				return;
 			default:
-				await safeReply(
-					ctx,
-					escapeHTML(`Command not available from picker: /${command}`),
-					{
-						fallbackText: `Command not available from picker: /${command}`,
-					},
-					target,
-				);
+				await piBuiltinCommands.run(ctx, target, command);
 				return;
 		}
 	}
@@ -814,6 +950,7 @@ export function createBot(
 			return;
 		}
 
+		chatTaskRunner.clearPending(target, true);
 		await handleAbortCommand(ctx, target);
 	});
 
@@ -826,7 +963,7 @@ export function createBot(
 		await handleSessionCommand(ctx, target);
 	});
 
-	bot.command(["sessions", "switch"], async (ctx) => {
+	bot.command(["sessions", "switch", "resume"], async (ctx) => {
 		const target = getTelegramTarget(ctx);
 		if (!target) {
 			return;
@@ -841,7 +978,8 @@ export function createBot(
 			return;
 		}
 
-		await handleNewCommand(ctx, target);
+		if (String(ctx.match ?? "").trim() === "--workspace") await handleNewCommand(ctx, target);
+		else await piBuiltinCommands.run(ctx, target, "new", ctx.message?.text ?? "/new");
 	});
 
 	bot.command("handback", async (ctx) => {
@@ -920,6 +1058,7 @@ export function createBot(
 			return;
 		}
 
+		chatTaskRunner.clearPending(target, true);
 		await getExistingSession(target)?.abort();
 	});
 
@@ -1030,7 +1169,7 @@ export function createBot(
 			{ text: `Running ${action.commandText}` },
 			logOptions,
 		);
-		await handleUserPrompt(ctx, target, action.commandText);
+		await runPiResourceCommand(ctx, target, action.commandText);
 	});
 
 	handlePageCallback(
@@ -1152,18 +1291,21 @@ export function createBot(
 			const workspaceNoteHTML = resolvedSession.workspaceWarning
 				? `\n\n<b>Workspace note:</b> ${escapeHTML(resolvedSession.workspaceWarning)}`
 				: "";
-			const plainText = `Switched!${workspaceNotePlain}\n\n${renderSessionInfoPlain(info)}`;
-			const html = `<b>Switched!</b>${workspaceNoteHTML}\n\n${renderSessionInfoHTML(info)}`;
+			const label = activeSessionLabel(piSession);
+			const plainText = `已切换会话: ${label}${workspaceNotePlain}`;
+			const html = `<b>已切换会话:</b> ${escapeHTML(label)}${workspaceNoteHTML}`;
 
 			if (messageId) {
 				await safeEditMessage(bot, target, messageId, html, {
 					fallbackText: plainText,
+					replyMarkup: createHistoryKeyboard(info),
 				});
 			} else {
-				await safeReply(ctx, html, { fallbackText: plainText }, target);
+				await safeReply(ctx, html, { fallbackText: plainText, replyMarkup: createHistoryKeyboard(info) }, target);
 			}
 
 			await surfaceStartupErrorDiagnostics(ctx, target, info);
+			await showSwitchedHistory(ctx, target);
 		} catch (error) {
 			const failure = renderFailedText(error);
 			if (messageId) {
@@ -1417,6 +1559,97 @@ export function createBot(
 		}
 	});
 
+	// telepi-windows-document-queue-v1: 普通附件先排队保存, 与模型忙碌状态分离
+	const attachmentInbox = createAttachmentInbox();
+	const stopBeforeAttachmentQueue = bot.stop.bind(bot);
+	bot.stop = async () => {
+		attachmentInbox.close();
+		await stopBeforeAttachmentQueue();
+	};
+	bot.command("cancelattachments", async (ctx) => {
+		const target = getTelegramTarget(ctx);
+		if (!target) return;
+		const removed = attachmentInbox.clear(target);
+		await safeReply(ctx, `已取消当前聊天/话题中 ${removed} 个待处理附件. 已保存文件保留, 已开始的模型任务请使用 /abort 停止`);
+	});
+
+	// telepi-windows-message-queue-v1: 接收层串行调度
+	// telepi-windows-queue-menu-v1: 稳定任务 ID、全文快照和中文菜单
+	const stopBeforeMessageQueue = bot.stop.bind(bot);
+	bot.stop = async () => {
+		chatTaskRunner.close();
+		await stopBeforeMessageQueue();
+	};
+	async function showMessageQueue(ctx: Context, target: PiSessionContext): Promise<void> {
+		// telepi-windows-queue-copy-text-v2: ID 原生 code 文字可复制, 正文不解析 HTML, 不添加复制按钮
+		const messages = chatTaskRunner.pendingMessages(target);
+		for (const page of renderCopyableQueuePages(messages)) {
+			await ctx.api.sendMessage(target.chatId, page.text, {
+				entities: page.entities, link_preview_options: { is_disabled: true },
+				...(target.messageThreadId === undefined ? {} : { message_thread_id: target.messageThreadId }),
+			});
+		}
+	}
+	async function clearMessageQueue(ctx: Context, target: PiSessionContext): Promise<void> {
+		await safeReply(ctx, `已清空 ${chatTaskRunner.clearPending(target)} 条等待文字消息, 当前任务继续运行`);
+	}
+	async function removeMessageQueue(ctx: Context, target: PiSessionContext, argument: string): Promise<void> {
+		const id = argument.trim().toLowerCase();
+		if (!isQueueTaskId(id)) {
+			await safeReply(ctx, "用法: /removequeue 任务ID. 先用 /queue 查看, 复制稳定任务 ID, 不要使用列表位置号");
+			return;
+		}
+		const removed = chatTaskRunner.removePending(target, id);
+		await safeReply(ctx, removed ? `已移除等待任务 ${id}, 其他任务保持原顺序`
+			: "未找到该等待任务: 可能已开始、已移除、队列已重启, 或属于其他聊天/话题. 未中止当前任务");
+	}
+	bot.command("queue", async (ctx) => {
+		const target = getTelegramTarget(ctx);
+		if (target) await showMessageQueue(ctx, target);
+	});
+	bot.command("clearqueue", async (ctx) => {
+		const target = getTelegramTarget(ctx);
+		if (target) await clearMessageQueue(ctx, target);
+	});
+	bot.command("removequeue", async (ctx) => {
+		const target = getTelegramTarget(ctx);
+		if (target) await removeMessageQueue(ctx, target, String(ctx.match ?? ""));
+	});
+
+	// telepi-windows-session-history-v1: 当前会话只读分页历史, 不调用模型
+	const sessionHistory = createSessionHistory({ bot, getExistingSession, getContextKey });
+	const stopBeforeSessionHistory = bot.stop.bind(bot);
+	bot.stop = async () => {
+		sessionHistory.close();
+		await stopBeforeSessionHistory();
+	};
+
+	async function runPiResourceCommand(ctx: Context, target: PiSessionContext, commandText: string): Promise<void> {
+		const local = normalizeSlashCommand(commandText, ctx.me.username);
+		if (local && isPiLocalOnlyCommand(local.name)) { await piBuiltinCommands.run(ctx, target, local.name, local.text); return; }
+		const command = normalizeSlashCommand(commandText, bot.botInfo?.username);
+		if (!command) return;
+		const service = await getOrCreateSession(target);
+		const commands = await service.listSlashCommands();
+		void syncChatScopedCommands(target, commands).catch(() => {});
+		if (!commands.some(item => item.name === command.name)) {
+			await safeReply(ctx, "Unknown command. Use /commands to see available Pi slash commands.", undefined, target);
+			return;
+		}
+		if (command.text === `/${command.name}`) {
+			const options = await service.getCommandArgumentCompletions?.(command.name) ?? [];
+			if (options.length) {
+				piBuiltinCommands.chooseArguments(ctx, target, service, command.name, options, async value => {
+					await runPiResourceCommand(ctx, target, `/${command.name} ${value}`);
+				});
+				return;
+			}
+		}
+		const menu = getTelepiNativeCommandMenu(command, commands);
+		if (menu) { await openNativeCommandMenu(ctx, target, menu); return; }
+		await handleUserPrompt(ctx, target, rewriteSlashCommandForTelegram(command, commands), commands);
+	}
+
 	bot.on("message:text", async (ctx) => {
 		const userText = ctx.message.text.trim();
 		if (!userText) {
@@ -1460,43 +1693,17 @@ export function createBot(
 		}
 
 		if (normalizedSlashCommand) {
-			const piSession = await getOrCreateSession(target);
-			const slashCommands = await piSession.listSlashCommands();
-			void syncChatScopedCommands(target, slashCommands).catch((error) => {
-				console.error("Failed to sync chat-scoped Telegram commands", error);
-			});
-			const knownSlashCommands = new Set(
-				slashCommands.map((command) => command.name),
-			);
-			if (!knownSlashCommands.has(normalizedSlashCommand.name)) {
-				await safeReply(
-					ctx,
-					escapeHTML(
-						"Unknown command. Use /commands to see available Pi slash commands.",
-					),
-					{
-						fallbackText:
-							"Unknown command. Use /commands to see available Pi slash commands.",
-					},
-					target,
-				);
+			if (normalizedSlashCommand.name === "resume") {
+				const args = normalizedSlashCommand.text.replace(/^\/resume(?:\s|$)/, "").trim();
+				if (sessionBrowser) await sessionBrowser.open(ctx, args);
+				else await handleSessionsCommand(ctx, target, normalizedSlashCommand.text);
 				return;
 			}
-
-			const nativeCommandMenu = getTelepiNativeCommandMenu(
-				normalizedSlashCommand,
-				slashCommands,
-			);
-			if (nativeCommandMenu) {
-				await openNativeCommandMenu(ctx, target, nativeCommandMenu);
+			if (isPiBuiltinCommand(normalizedSlashCommand.name) || isPiLocalOnlyCommand(normalizedSlashCommand.name)) {
+				await piBuiltinCommands.run(ctx, target, normalizedSlashCommand.name, normalizedSlashCommand.text);
 				return;
 			}
-
-			const commandText = rewriteSlashCommandForTelegram(
-				normalizedSlashCommand,
-				slashCommands,
-			);
-			await handleUserPrompt(ctx, target, commandText, slashCommands);
+			await runPiResourceCommand(ctx, target, normalizedSlashCommand.text);
 			return;
 		}
 
@@ -1506,6 +1713,34 @@ export function createBot(
 	bot.on(["message:photo", "message:document"], async (ctx) => {
 		const target = getTelegramTarget(ctx);
 		if (!target) {
+			return;
+		}
+
+		const attachment = ctx.message.document;
+		if (attachment && !attachment.mime_type?.toLowerCase().startsWith("image/")) {
+			const requestedName = escapeHTML((attachment.file_name ?? "attachment.bin").replace(/[\x00-\x1f\x7f-\x9f]/g, "_").slice(0, 180));
+			const queued = attachmentInbox.enqueue({
+				target,
+				caption: ctx.message.caption,
+				save: () => downloadDocument(ctx.api, config.telegramBotToken, attachment, target),
+				acknowledge: async (saved, pending) => {
+					const name = escapeHTML(saved.originalName.replace(/[\x00-\x1f\x7f-\x9f]/g, "_").slice(0, 180));
+					await safeReply(ctx, `📎 已保存: ${name} (${saved.bytes} 字节). ${pending ? "等待本批文件接收完并在会话空闲时统一核对" : "队列已取消, 文件仅保留本机"}`);
+				},
+				failed: async () => {
+					await safeReply(ctx, `附件下载失败: ${requestedName}. 请检查网络、文件大小 (最多 20 MiB) 后重新发送. 其余文件继续处理`);
+				},
+				deliver: async (documents) => {
+					if (isBusy(target)) return false;
+					return handleUserPrompt(ctx, target, documentsPrompt(documents));
+				},
+				deliveryFailed: async () => {
+					await safeReply(ctx, "附件已保存在本机, 但提交会话失败或状态未知, 未自动重试. 请核对已保存回执, 可发送文字要求列出本聊天收到的文件再继续处理");
+				},
+			});
+			await safeReply(ctx, queued === "queued"
+				? `📥 已排队: ${requestedName}. 保存成功后会逐一回执. /cancelattachments 可取消本聊天的等待队列`
+				: `附件队列已满或已关闭: ${requestedName} 尚未接收. 每聊天/话题最多 10 个、全局最多 50 个, 请稍后重发`);
 			return;
 		}
 
@@ -1685,6 +1920,15 @@ export function createBot(
 	return bot;
 }
 
-export async function registerCommands(bot: Bot<Context>): Promise<void> {
-	await bot.api.setMyCommands([...TELEPI_BOT_COMMANDS]);
+export async function registerCommands(bot: Bot<Context>, privateChatIds: readonly number[] = []): Promise<void> {
+	const commands = buildChatScopedCommands([]);
+	await bot.api.setMyCommands(commands);
+	// 私聊作用域会覆盖默认菜单, 启动时刷新以免旧英文菜单遮住新命令
+	for (const chatId of privateChatIds) {
+		try {
+			await bot.api.setMyCommands(commands, { scope: { type: "chat", chat_id: chatId } });
+		} catch {
+			console.warn("无法刷新某个白名单私聊的菜单, 可在该聊天发送 /start 后重试");
+		}
+	}
 }

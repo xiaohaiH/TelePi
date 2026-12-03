@@ -19,7 +19,7 @@ export async function startBot(): Promise<void> {
     const config = loadConfig();
     sessionRegistry = await PiSessionRegistry.create(config);
     bot = createBot(config, sessionRegistry);
-    await registerCommands(bot);
+    await registerCommands(bot, config.telegramAllowedUserIds);
 
     console.log("TelePi running");
     console.log(`Default workspace: ${config.workspace}`);

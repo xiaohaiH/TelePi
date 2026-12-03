@@ -1,3 +1,5 @@
+import { createHistoryKeyboard } from "../session-history.js";
+import { activeSessionLabel, sessionLabel } from "../session-label.js";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import type { Context } from "grammy";
 
@@ -19,6 +21,7 @@ import {
 import type { TextOptions } from "../telegram-transport.js";
 
 export function createSessionCommandHandlers(deps: {
+	showSwitchedHistory?: (ctx: Context, target: PiSessionContext) => Promise<void>;
 	getContextKey: (target: PiSessionContext) => string;
 	getOrCreateSession: (target: PiSessionContext) => Promise<PiSessionService>;
 	getExistingSession: (
@@ -108,7 +111,7 @@ export function createSessionCommandHandlers(deps: {
 		const piSession = await getOrCreateSession(target);
 		const rawText = commandText ?? ctx.message?.text ?? "";
 		const sessionReference = rawText
-			.replace(/^\/(?:sessions|switch)(?:@\w+)?\s*/, "")
+			.replace(/^\/(?:sessions|switch|resume)(?:@\w+)?\s*/, "")
 			.trim();
 		if (sessionReference) {
 			beginSwitching(target);
@@ -140,10 +143,12 @@ export function createSessionCommandHandlers(deps: {
 				const workspaceNoteHTML = resolvedSession.workspaceWarning
 					? `\n\n<b>Workspace note:</b> ${escapeHTML(resolvedSession.workspaceWarning)}`
 					: "";
-				const plainText = `Switched session.${workspaceNotePlain}\n\n${renderSessionInfoPlain(info)}`;
-				const html = `<b>Switched session.</b>${workspaceNoteHTML}\n\n${renderSessionInfoHTML(info)}`;
-				await safeReply(ctx, html, { fallbackText: plainText }, target);
+				const label = activeSessionLabel(piSession);
+				const plainText = `已切换会话: ${label}${workspaceNotePlain}`;
+				const html = `<b>已切换会话:</b> ${escapeHTML(label)}${workspaceNoteHTML}`;
+				await safeReply(ctx, html, { fallbackText: plainText, replyMarkup: createHistoryKeyboard(info) }, target);
 				await surfaceStartupErrorDiagnostics(ctx, target, info);
+				await deps.showSwitchedHistory?.(ctx, target);
 			} catch (error) {
 				const failure = renderFailedText(error);
 				await safeReply(
@@ -178,8 +183,7 @@ export function createSessionCommandHandlers(deps: {
 		const sessionButtons: KeyboardItem[] = allSessions.map((session, idx) => {
 			const shortWorkspace = getWorkspaceShortName(session.cwd || "Unknown");
 			const label =
-				trimLine(session.name || session.firstMessage, 35) ||
-				`Session ${idx + 1}`;
+				sessionLabel(session);
 			orderedPicks.push({ path: session.path, cwd: session.cwd });
 			return {
 				label: `📁 ${shortWorkspace.slice(0, 8)} · ${label.slice(0, 30)}`,

@@ -47,6 +47,8 @@ interface CreatePromptHandlerOptions {
 	editDebounceMs: number;
 	typingIntervalMs: number;
 	sendCompletion?: typeof sendTaskCompletion;
+	canReplaceSession?: (target: PiSessionContext) => boolean;
+	onSessionReplaced?: (target: PiSessionContext) => void;
 	isBusy: (target: PiSessionContext) => boolean;
 	taskRunner: ChatTaskRunner;
 	ensureActiveSession: (
@@ -350,28 +352,38 @@ async function runPromptFlow(
 		return finalizationPromise;
 	};
 
+	const requireReplacePermission = () => {
+		if (deps.canReplaceSession?.(target) === false) throw new Error("此窗口固定对应一个会话, 请回主聊天操作");
+	};
 	await piSession.bindExtensions({
 		commandContextActions: {
 			waitForIdle: async () => {
 				await piSession.getSession().agent.waitForIdle();
 			},
 			newSession: async (options) => {
+				requireReplacePermission();
 				const result = await piSession.newSession(options);
+				if (result.created) deps.onSessionReplaced?.(target);
 				return { cancelled: !result.created };
 			},
 			fork: async (entryId, forkOptions) => {
+				requireReplacePermission();
 				const result = await piSession.fork(entryId, forkOptions);
+				if (!result.cancelled) deps.onSessionReplaced?.(target);
 				return result;
 			},
 			navigateTree: async (targetId, navOptions) => {
+				requireReplacePermission();
 				const result = await piSession.navigateTree(targetId, navOptions);
 				return { cancelled: result.cancelled };
 			},
 			switchSession: async (sessionPath, switchOptions) => {
+				requireReplacePermission();
 				const result = await piSession.switchSession(
 					sessionPath,
 					switchOptions,
 				);
+				if (!result.cancelled) deps.onSessionReplaced?.(target);
 				return { cancelled: result.cancelled };
 			},
 			reload: async () => {

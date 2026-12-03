@@ -40,16 +40,19 @@ export function createModelCommandHandlers(deps: {
     surfaceStartupErrorDiagnostics,
   } = deps;
 
+  const queries = new Map<string, string>();
   const renderModelPicker = async (
     ctx: Context,
     target: PiSessionContext,
     piSession: PiSessionService,
-    options?: { showAll?: boolean; messageId?: number },
+    options?: { showAll?: boolean; messageId?: number; query?: string },
   ): Promise<void> => {
     const contextKey = getContextKey(target);
     const showAll = options?.showAll ?? false;
     const messageId = options?.messageId;
-    const models = await piSession.listModels(showAll);
+    const query = options?.query ?? queries.get(contextKey) ?? "";
+    queries.set(contextKey, query);
+    const models = (await piSession.listModels(showAll)).filter(model => !query || `${model.provider}/${model.id} ${model.name}`.toLowerCase().includes(query.toLowerCase()));
 
     if (models.length === 0) {
       const message = "No models available.";
@@ -102,7 +105,7 @@ export function createModelCommandHandlers(deps: {
     await safeReply(ctx, html, { fallbackText, replyMarkup }, target);
   };
 
-  const handleModelCommand = async (ctx: Context, target: PiSessionContext): Promise<void> => {
+  const handleModelCommand = async (ctx: Context, target: PiSessionContext, commandText?: string): Promise<void> => {
     const existing = getExistingSession(target);
     const hadActiveSession = existing?.hasActiveSession() === true;
     const piSession = await getOrCreateSession(target);
@@ -125,7 +128,23 @@ export function createModelCommandHandlers(deps: {
     }
 
     await refreshChatScopedCommands(target, piSession);
-    await renderModelPicker(ctx, target, piSession);
+    const query = (commandText ?? ctx.message?.text ?? "/model").replace(/^\/model(?:@[A-Za-z0-9_]+)?(?:\s|$)/, "").trim();
+    if (query) {
+      const matches = (await piSession.listModels()).filter(model => model.id.toLowerCase() === query.toLowerCase() || `${model.provider}/${model.id}`.toLowerCase() === query.toLowerCase());
+      if (matches.length === 1) {
+        if (isBusy(target)) { await safeReply(ctx, "当前任务尚未结束, 未切换模型", undefined, target); return; }
+        const selected = matches[0];
+        try {
+          await piSession.setModel(selected.provider, selected.id);
+          const message = `Model: ${selected.provider}/${selected.id}`;
+          await safeReply(ctx, escapeHTML(message), { fallbackText: message }, target);
+        } catch {
+          await safeReply(ctx, "模型切换未确认成功, 请用 /session 核对当前状态", undefined, target);
+        }
+        return;
+      }
+    }
+    await renderModelPicker(ctx, target, piSession, { query });
   };
 
   return {

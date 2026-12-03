@@ -1,3 +1,4 @@
+import { createHistoryKeyboard } from "../session-history.js";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 import type { Context } from "grammy";
 
@@ -182,12 +183,29 @@ export function createBasicCommandHandlers(deps: {
 		ctx: Context,
 		target: PiSessionContext,
 	): Promise<void> => {
-		const info = sessionRegistry.getInfo(target);
+		// telepi-windows-session-restore-v1: 私聊根上下文首次查看按需恢复, 不隐式初始化其他话题
+		let info = sessionRegistry.getInfo(target);
+		try {
+			const existing = getExistingSession(target);
+			const mayRestore = ctx.chat?.type === "private" && target.messageThreadId === undefined;
+			const piSession = existing ?? (mayRestore ? await getOrCreateSession(target) : undefined);
+			if (piSession) {
+				if (!piSession.hasActiveSession()) {
+					await safeReply(ctx, "当前没有已恢复的会话, 请先使用 /sessions 选择已有会话");
+					return;
+				}
+				info = piSession.getInfo();
+			}
+		} catch {
+			await safeReply(ctx, "无法恢复当前会话, 请稍后重试或用 /sessions 选择已有会话. 未调用模型");
+			return;
+		}
 		await safeReply(
 			ctx,
 			renderSessionInfoHTML(info),
 			{
 				fallbackText: renderSessionInfoPlain(info),
+				replyMarkup: getExistingSession(target)?.hasActiveSession() ? createHistoryKeyboard(info) : undefined,
 			},
 			target,
 		);

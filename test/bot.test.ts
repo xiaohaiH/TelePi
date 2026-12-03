@@ -3,6 +3,10 @@ import { readFile, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { vi } from "vitest";
+import * as attachmentSupport from "../src/bot/attachment-support.js";
+import { sessionNotificationKey } from "../src/bot/task-notification-settings.js";
+import * as sessionWindowModule from "../src/bot/session-windows.js";
+import { buildChatScopedCommands } from "../src/bot/slash-command.js";
 
 vi.mock("@grammyjs/auto-retry", () => ({
 	autoRetry: () => (prev: any, method: string, payload: any, signal: any) =>
@@ -386,6 +390,9 @@ function createMockPiSession(overrides: Partial<PiSessionService> = {}) {
 		}),
 		prompt: vi.fn().mockResolvedValue(undefined),
 		getSession: vi.fn().mockReturnValue({
+			compact: vi.fn().mockResolvedValue({ tokensBefore: 100 }),
+			sessionName: "测试会话", setSessionName: vi.fn(), getLastAssistantText: vi.fn(() => "最后的助手回复"),
+			sessionManager: { getEntries: () => [], getBranch: () => [], getLeafId: () => null },
 			agent: { waitForIdle: vi.fn().mockResolvedValue(undefined) },
 		}),
 		fork: vi.fn().mockResolvedValue({ cancelled: false }),
@@ -564,6 +571,7 @@ function setupBot(options: SetupOptions = {}) {
 					result: await api.sendMessage(payload.chat_id, payload.text, {
 						parse_mode: payload.parse_mode,
 						reply_markup: payload.reply_markup,
+						...(payload.entities ? { entities: payload.entities } : {}),
 						message_thread_id: payload.message_thread_id,
 					}),
 				};
@@ -834,6 +842,19 @@ function getEditedReplyMarkupButtons(
 	return replyMarkupFromMarkup?.inline_keyboard?.flat() ?? [];
 }
 
+async function findPickerButton(bot: ReturnType<typeof setupBot>["bot"], api: ReturnType<typeof setupBot>["api"], command: string, filter = "pi", context: Record<string, any> = {}) {
+	await bot.handleUpdate(createCallbackUpdate(`cmd_filter_${filter}`, context));
+	for (let page = 0; page < 100; page++) {
+		const buttons = getEditedReplyMarkupButtons(api, api.editMessageText.mock.calls.length - 1);
+		const found = buttons.find(button => button.text.includes(`/${command}`));
+		if (found) return found;
+		const next = buttons.find(button => button.callback_data === `cmd_page_${page + 1}`);
+		if (!next) break;
+		await bot.handleUpdate(createCallbackUpdate(next.callback_data, context));
+	}
+	throw new Error(`命令菜单中找不到 /${command}`);
+}
+
 function getSetMyCommandsCall(
 	api: ReturnType<typeof setupBot>["api"],
 	callIndex = 0,
@@ -905,6 +926,8 @@ function generatePagedTree(totalEntries: number) {
 
 describe("createBot", () => {
 	beforeEach(() => {
+		// 基线回归不继承运行机器人启用的原生窗口开关, 交互模式由独立集成测试覆盖
+		vi.stubEnv("TELEPI_HISTORY_TOPICS", "0");
 		vi.restoreAllMocks();
 		vi.clearAllMocks();
 		vi.unstubAllGlobals();
@@ -927,6 +950,7 @@ describe("createBot", () => {
 	});
 
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		vi.unstubAllGlobals();
 	});
 
@@ -1304,6 +1328,24 @@ describe("createBot", () => {
 		);
 	});
 
+	it("新建或编辑话题的服务消息静默忽略, 不误报未授权或提交模型", async () => {
+		const { bot, api, pi } = setupBot();
+		for (const field of ["forum_topic_created", "forum_topic_edited", "forum_topic_closed", "forum_topic_reopened", "general_forum_topic_hidden", "general_forum_topic_unhidden"]) {
+			for (const sender of [{ id: 999, is_bot: true }, { id: 999, is_bot: false }, { id: ALLOWED_USER_ID, is_bot: false }]) {
+				await bot.handleUpdate(createTestUpdate({ message: { text: undefined, from: { ...sender, first_name: "Test" }, [field]: {} } }));
+			}
+		}
+		expect(api.sendMessage).not.toHaveBeenCalled();
+		expect(pi.service.prompt).not.toHaveBeenCalled();
+	});
+
+	it("机器人发送的普通消息也不触发未授权回复或回复循环", async () => {
+		const { bot, api, pi } = setupBot();
+		await bot.handleUpdate(createTestUpdate({ message: { text: "历史预览", from: { id: 1, is_bot: true, first_name: "TelePi" } } }));
+		expect(api.sendMessage).not.toHaveBeenCalled();
+		expect(pi.service.prompt).not.toHaveBeenCalled();
+	});
+
 	it("rejects unauthorized message senders", async () => {
 		const { bot, api } = setupBot();
 
@@ -1667,7 +1709,8 @@ describe("createBot", () => {
 			"/saved/session.jsonl",
 			"/workspace/A",
 		);
-		expect(ok.api.sendMessage.mock.calls[0]?.[1]).toContain("Switched session");
+		expect(ok.api.sendMessage.mock.calls[0]?.[1]).toContain("已切换会话");
+		expect(ok.api.sendMessage.mock.calls[0]?.[1]).not.toContain("/tmp/test.jsonl");
 
 		const alias = setupBot();
 		await alias.bot.handleUpdate(
@@ -1681,7 +1724,7 @@ describe("createBot", () => {
 			"/workspace/A",
 		);
 		expect(alias.api.sendMessage.mock.calls[0]?.[1]).toContain(
-			"Switched session",
+			"已切换会话",
 		);
 
 		const cancelled = setupBot({
@@ -1875,10 +1918,10 @@ describe("createBot", () => {
 		);
 	});
 
-	it("shows a workspace picker for /new and creates directly when only one workspace exists", async () => {
+	it("/new --workspace 保留工作目录选择, 裸 /new 与 Pi 一致直接创建",  async () => {
 		const picker = setupBot();
 		await picker.bot.handleUpdate(
-			createTestUpdate({ message: { text: "/new" } }),
+			createTestUpdate({ message: { text: "/new --workspace" } }),
 		);
 		expect(picker.api.sendMessage.mock.calls[0]?.[1]).toContain(
 			"Select workspace for new session",
@@ -1935,7 +1978,7 @@ describe("createBot", () => {
 	it("handles new workspace selection callbacks", async () => {
 		const { bot, pi, api } = setupBot();
 
-		await bot.handleUpdate(createTestUpdate({ message: { text: "/new" } }));
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/new --workspace" } }));
 		await bot.handleUpdate(createCallbackUpdate("newws_1"));
 
 		expect(api.answerCallbackQuery).toHaveBeenCalledWith("cb_1", {
@@ -1966,7 +2009,7 @@ describe("createBot", () => {
 			},
 		});
 
-		await bot.handleUpdate(createTestUpdate({ message: { text: "/new" } }));
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/new --workspace" } }));
 		await bot.handleUpdate(createCallbackUpdate("newws_1"));
 
 		expect(api.editMessageText).toHaveBeenCalled();
@@ -1987,7 +2030,7 @@ describe("createBot", () => {
 			},
 		});
 
-		await bot.handleUpdate(createTestUpdate({ message: { text: "/new" } }));
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/new --workspace" } }));
 		expect(getReplyMarkupData(api)).toEqual([
 			"newws_0",
 			"newws_1",
@@ -2616,28 +2659,82 @@ describe("createBot", () => {
 		).toBe(true);
 	});
 
-	it("bridges discovered Pi slash commands into the prompt flow", async () => {
-		const { bot, pi } = setupBot({
-			piSessionOverrides: {
-				listSlashCommands: vi.fn().mockResolvedValue([
-					{
-						name: "compact",
-						description: "Compact context",
-						source: "extension",
-						path: "/ext/compact.ts",
-					},
-				]),
-			},
-		});
-
-		await bot.handleUpdate(
-			createTestUpdate({ message: { text: "/compact focus recent work" } }),
-		);
-
+	it("动态扩展命令按原名和参数交给 SDK, 不冒充内置压缩命令", async () => {
+		const { bot, pi } = setupBot({ piSessionOverrides: {
+			listSlashCommands: vi.fn().mockResolvedValue([makeSlashCommand("deploy")]),
+		} });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/deploy focus recent work" } }));
 		expect(pi.service.listSlashCommands).toHaveBeenCalledTimes(1);
-		expect(pi.service.prompt).toHaveBeenCalledWith(
-			"/compact focus recent work",
-		);
+		expect(pi.service.prompt).toHaveBeenCalledWith("/deploy focus recent work");
+	});
+
+	it("原始内置命令通过 SDK 执行, 不进入普通 prompt 流程", async () => {
+		const { bot, pi, api } = setupBot();
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/name Telegram 新名称" } }));
+		await vi.waitFor(() => expect(pi.service.getSession().setSessionName).toHaveBeenCalledWith("Telegram 新名称"));
+		await vi.waitFor(() => expect(api.sendMessage.mock.calls.some(call => String(call[1]).includes("会话名称"))).toBe(true));
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/copy" } }));
+		await vi.waitFor(() => expect(api.sendMessage.mock.calls.some(call => String(call[1]).includes("最后的助手回复"))).toBe(true));
+		expect(pi.service.prompt).not.toHaveBeenCalled();
+	});
+
+	it.each(["login", "logout", "trust", "share", "bug", "hotkeys", "quit", "mcp", "llama", "figma-auth", "figma-auth:1"])("原始 /%s 明确提示本机, 不进入模型任务", async command => {
+		const { bot, pi, api } = setupBot();
+		await bot.handleUpdate(createTestUpdate({ message: { text: `/${command}` } }));
+		expect(api.sendMessage.mock.calls.some(call => String(call[1]).includes("本机 Pi"))).toBe(true);
+		expect(pi.service.prompt).not.toHaveBeenCalled(); expect(pi.service.bindExtensions).not.toHaveBeenCalled();
+	});
+
+	it("Figma 授权的重名命令在面板中也只引导本机, 不运行密钥输入组件", async () => {
+		const { bot, pi, api } = setupBot({ piSessionOverrides: {
+			listSlashCommands: vi.fn().mockResolvedValue([makeSlashCommand("figma-auth:1")]), getCommandArgumentCompletions: vi.fn(),
+		} });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/commands" } }));
+		const button = await findPickerButton(bot, api, "figma-auth:1");
+		expect(String(api.editMessageText.mock.calls.at(-1)?.[2])).toContain("本机处理");
+		await bot.handleUpdate(createCallbackUpdate(button.callback_data));
+		expect(pi.service.prompt).not.toHaveBeenCalled(); expect(pi.service.getCommandArgumentCompletions).not.toHaveBeenCalled();
+		expect(api.sendMessage.mock.calls.some(call => String(call[1]).includes("本机 Pi"))).toBe(true);
+	});
+
+	it("扩展参数菜单取当前补全结果, 保留大小写并在确认选择后交 SDK", async () => {
+		const { bot, pi, api } = setupBot({ piSessionOverrides: {
+			listSlashCommands: vi.fn().mockResolvedValue([makeSlashCommand("myCmd")]),
+			getCommandArgumentCompletions: vi.fn().mockResolvedValue([{ value: "status", label: "状态" }, { value: "tabs", label: "标签页" }]),
+		} });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/myCmd" } }));
+		await vi.waitFor(() => expect(getReplyMarkupButtons(api).some(button => button.text.includes("状态"))).toBe(true));
+		expect(pi.service.prompt).not.toHaveBeenCalled();
+		const choice = getReplyMarkupButtons(api).find(button => button.text.includes("状态"))!;
+		await bot.handleUpdate(createCallbackUpdate(choice.callback_data));
+		await vi.waitFor(() => expect(pi.service.prompt).toHaveBeenCalledWith("/myCmd status"));
+		expect(pi.service.getCommandArgumentCompletions).toHaveBeenCalledWith("myCmd");
+	});
+
+	it("/model 精确参数直接切换, 过滤参数保留真实候选", async () => {
+		const exact = setupBot(); await exact.bot.handleUpdate(createTestUpdate({ message: { text: "/model openai/gpt-4o" } }));
+		expect(exact.pi.service.setModel).toHaveBeenCalledWith("openai", "gpt-4o"); expect(exact.pi.service.prompt).not.toHaveBeenCalled();
+		const filter = setupBot(); await filter.bot.handleUpdate(createTestUpdate({ message: { text: "/model gpt" } }));
+		expect(filter.pi.service.setModel).not.toHaveBeenCalled();
+		expect(getReplyMarkupTexts(filter.api).some(text => text.includes("openai/gpt-4o"))).toBe(true);
+		const missing = setupBot(); await missing.bot.handleUpdate(createTestUpdate({ message: { text: "/model not-a-real-model" } }));
+		expect(missing.pi.service.setModel).not.toHaveBeenCalled(); expect(missing.pi.service.prompt).not.toHaveBeenCalled();
+	});
+
+	it("/thinking 参数使用当前 SDK 提供的级别, 包括 max, 不接受任意值", async () => {
+		const valid = setupBot({ piSessionOverrides: { getThinkingLevels: vi.fn(() => ["off", "max"]) } });
+		await valid.bot.handleUpdate(createTestUpdate({ message: { text: "/thinking max" } }));
+		expect(valid.pi.service.setThinkingLevel).toHaveBeenCalledWith("max"); expect(valid.pi.service.prompt).not.toHaveBeenCalled();
+		const invalid = setupBot(); await invalid.bot.handleUpdate(createTestUpdate({ message: { text: "/thinking invalid" } }));
+		expect(invalid.pi.service.setThinkingLevel).not.toHaveBeenCalled(); expect(invalid.pi.service.prompt).not.toHaveBeenCalled();
+	});
+
+	it("/resume 与 /sessions 共用选择器, 引用参数走已有会话切换", async () => {
+		const catalogue = setupBot(); await catalogue.bot.handleUpdate(createTestUpdate({ message: { text: "/sessions" } }));
+		const resume = setupBot(); await resume.bot.handleUpdate(createTestUpdate({ message: { text: "/resume" } }));
+		expect(getReplyMarkupTexts(resume.api)).toEqual(getReplyMarkupTexts(catalogue.api));
+		await resume.bot.handleUpdate(createTestUpdate({ message: { text: "/resume /s1.jsonl" } }));
+		expect(resume.pi.service.switchSession).toHaveBeenCalledWith("/s1.jsonl", "/workspace/A"); expect(resume.pi.service.prompt).not.toHaveBeenCalled();
 	});
 
 	it("bridges /cron status through TelePi and surfaces the extension notification", async () => {
@@ -3203,29 +3300,12 @@ describe("createBot", () => {
 		).toBe(true);
 	});
 
-	it("normalizes bot-addressed Pi slash commands before bridging them", async () => {
-		const { bot, pi } = setupBot({
-			piSessionOverrides: {
-				listSlashCommands: vi.fn().mockResolvedValue([
-					{
-						name: "compact",
-						description: "Compact context",
-						source: "extension",
-						path: "/ext/compact.ts",
-					},
-				]),
-			},
-		});
-
-		await bot.handleUpdate(
-			createTestUpdate({
-				message: { text: "/compact@telepi_test_bot focus recent work" },
-			}),
-		);
-
-		expect(pi.service.prompt).toHaveBeenCalledWith(
-			"/compact focus recent work",
-		);
+	it("指向当前机器人的扩展命令保留原始参数", async () => {
+		const { bot, pi } = setupBot({ piSessionOverrides: {
+			listSlashCommands: vi.fn().mockResolvedValue([makeSlashCommand("deploy")]),
+		} });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/deploy@telepi_test_bot focus recent work" } }));
+		expect(pi.service.prompt).toHaveBeenCalledWith("/deploy focus recent work");
 	});
 
 	it("ignores slash commands addressed to another bot", async () => {
@@ -3303,7 +3383,7 @@ describe("createBot", () => {
 		expect(pi.service.listSlashCommands).toHaveBeenCalledTimes(1);
 		expect(
 			api.sendMessage.mock.calls.some((call) =>
-				String(call[1]).includes("Command picker"),
+				String(call[1]).includes("命令菜单"),
 			),
 		).toBe(true);
 		expect(getReplyMarkupData(api)).toContain("cmd_page_1");
@@ -3311,30 +3391,14 @@ describe("createBot", () => {
 		expect(getReplyMarkupData(api)).toContain("cmd_filter_telepi");
 		expect(getReplyMarkupData(api)).toContain("cmd_filter_pi");
 
-		await bot.handleUpdate(createCallbackUpdate("cmd_page_2"));
-
-		expect(String(api.editMessageText.mock.calls[0]?.[2])).toContain(
-			"/compact",
-		);
-		expect(getEditedReplyMarkupTexts(api, 0)).toContain("🧩 /compact");
-		expect(getEditedReplyMarkupTexts(api, 0)).toContain("📝 /review");
-		expect(getEditedReplyMarkupTexts(api, 0)).toContain(
-			"🧰 /skill:browser-tools",
-		);
-
-		await bot.handleUpdate(createCallbackUpdate("cmd_filter_pi"));
-
-		expect(String(api.editMessageText.mock.calls[1]?.[2])).toContain(
-			"/compact",
-		);
-		expect(getEditedReplyMarkupTexts(api, 1)).toContain("🧩 /compact");
-		expect(getEditedReplyMarkupTexts(api, 1)).toContain("📝 /review");
-		expect(getEditedReplyMarkupTexts(api, 1)).toContain(
-			"🧰 /skill:browser-tools",
-		);
-		expect(getEditedReplyMarkupData(api, 1)).toContain("cmd_filter_all");
-		expect(getEditedReplyMarkupData(api, 1)).toContain("cmd_filter_telepi");
-		expect(getEditedReplyMarkupData(api, 1)).toContain("cmd_filter_pi");
+		const compact = await findPickerButton(bot, api, "compact");
+		expect(compact.text).toContain("⚡ /compact");
+		const review = await findPickerButton(bot, api, "review");
+		expect(review.text).toBe("📝 /review");
+		const skill = await findPickerButton(bot, api, "skill:browser-tools");
+		expect(skill.text).toBe("🧰 /skill:browser-tools");
+		const last = api.editMessageText.mock.calls.length - 1;
+		expect(getEditedReplyMarkupData(api, last)).toEqual(expect.arrayContaining(["cmd_filter_all", "cmd_filter_telepi", "cmd_filter_pi"]));
 	});
 
 	it("runs TelePi commands from the /commands picker", async () => {
@@ -3381,16 +3445,10 @@ describe("createBot", () => {
 		await bot.handleUpdate(
 			createTestUpdate({ message: { text: "/commands" } }),
 		);
-		await bot.handleUpdate(createCallbackUpdate("cmd_page_2"));
-		const compactButton = getEditedReplyMarkupButtons(api, 0).find((button) =>
-			button.text.includes("/compact"),
-		);
-
-		expect(compactButton).toBeDefined();
-
-		await bot.handleUpdate(createCallbackUpdate(compactButton!.callback_data));
-
-		expect(pi.service.prompt).toHaveBeenCalledWith("/compact");
+		const compactButton = await findPickerButton(bot, api, "compact");
+		await bot.handleUpdate(createCallbackUpdate(compactButton.callback_data));
+		await vi.waitFor(() => expect(pi.service.getSession().compact).toHaveBeenCalledWith(undefined));
+		expect(pi.service.prompt).not.toHaveBeenCalled();
 	});
 
 	it("shows prompt argument hints in /commands without changing Pi command dispatch", async () => {
@@ -3430,19 +3488,10 @@ describe("createBot", () => {
 			await bot.handleUpdate(
 				createTestUpdate({ message: { text: "/commands" } }),
 			);
-			await bot.handleUpdate(createCallbackUpdate("cmd_filter_pi"));
-
-			expect(String(api.editMessageText.mock.calls[0]?.[2])).toContain(
-				"/review &lt;PR-URL&gt;",
-			);
-			expect(getEditedReplyMarkupTexts(api, 0)).toContain(
-				"📝 /review <PR-URL>",
-			);
-
-			const reviewButton = getEditedReplyMarkupButtons(api, 0).find((button) =>
-				button.text.includes("/review <PR-URL>"),
-			);
-			expect(reviewButton).toBeDefined();
+			const reviewButton = await findPickerButton(bot, api, "review");
+			const last = api.editMessageText.mock.calls.length - 1;
+			expect(String(api.editMessageText.mock.calls[last]?.[2])).toContain("/review &lt;PR-URL&gt;");
+			expect(reviewButton.text).toBe("📝 /review <PR-URL>");
 
 			await bot.handleUpdate(createCallbackUpdate(reviewButton!.callback_data));
 
@@ -3470,24 +3519,16 @@ describe("createBot", () => {
 		await bot.handleUpdate(
 			createTestUpdate({ message: { text: "/commands" } }),
 		);
-		await bot.handleUpdate(createCallbackUpdate("cmd_page_2"));
-		const compactButton = getEditedReplyMarkupButtons(api, 0).find((button) =>
-			button.text.includes("/compact"),
-		);
-
-		expect(compactButton).toBeDefined();
-
-		await bot.handleUpdate(createCallbackUpdate(compactButton!.callback_data));
-		expect(api.answerCallbackQuery).toHaveBeenCalledWith("cb_1", {
-			text: "Wait for the current prompt to finish",
-		});
+		const compactButton = await findPickerButton(bot, api, "compact");
+		await bot.handleUpdate(createCallbackUpdate(compactButton.callback_data));
+		expect(api.answerCallbackQuery).toHaveBeenCalledWith("cb_1", { text: "请等待当前任务结束" });
+		expect(pi.service.getSession().compact).not.toHaveBeenCalled();
+		await bot.handleUpdate(createCallbackUpdate(compactButton.callback_data));
+		await vi.waitFor(() => expect(pi.service.getSession().compact).toHaveBeenCalledTimes(1));
 		expect(pi.service.prompt).not.toHaveBeenCalled();
-
-		await bot.handleUpdate(createCallbackUpdate(compactButton!.callback_data));
-		expect(pi.service.prompt).toHaveBeenCalledWith("/compact");
 	});
 
-	it("shows an empty-state Pi filter when no Pi commands are discovered", async () => {
+	it("没有扩展命令时 Pi 分组仍显示 SDK 内置目录",  async () => {
 		const { bot, api } = setupBot({
 			piSessionOverrides: {
 				listSlashCommands: vi.fn().mockResolvedValue([]),
@@ -3500,7 +3541,7 @@ describe("createBot", () => {
 		await bot.handleUpdate(createCallbackUpdate("cmd_filter_pi"));
 
 		expect(String(api.editMessageText.mock.calls[0]?.[2])).toContain(
-			"No Pi commands found in this session.",
+			"/settings",
 		);
 		expect(getEditedReplyMarkupData(api, 0)).toContain("cmd_filter_all");
 		expect(getEditedReplyMarkupData(api, 0)).toContain("cmd_filter_telepi");
@@ -3522,7 +3563,7 @@ describe("createBot", () => {
 
 		expect(
 			api.sendMessage.mock.calls.some((call) =>
-				String(call[1]).includes("Failed to load commands"),
+				String(call[1]).includes("无法加载命令"),
 			),
 		).toBe(true);
 		expect(
@@ -3618,7 +3659,7 @@ describe("createBot", () => {
 			.fn()
 			.mockResolvedValueOnce([
 				{
-					name: "compact",
+					name: "deploy",
 					description: "Compact context",
 					source: "extension",
 					path: "/ext/compact.ts",
@@ -3641,12 +3682,12 @@ describe("createBot", () => {
 		expect(api.setMyCommands).toHaveBeenCalledTimes(2);
 		expect(
 			getSetMyCommandsCall(api, 0)?.commands.some(
-				(command) => command.command === "compact",
+				(command) => command.command === "deploy",
 			),
 		).toBe(true);
 		expect(
 			getSetMyCommandsCall(api, 1)?.commands.some(
-				(command) => command.command === "compact",
+				(command) => command.command === "deploy",
 			),
 		).toBe(false);
 	});
@@ -3732,12 +3773,28 @@ describe("createBot", () => {
 		expect(switchResult).toEqual({ cancelled: true });
 	});
 
+	it.each(["newSession", "fork", "switchSession"])("扩展通过 SDK %s 替换会话后不重试旧任务", async action => {
+		const { bot, pi, api } = setupBot({ piSessionOverrides: { listSlashCommands: vi.fn().mockResolvedValue([makeSlashCommand("lifecycle-demo")]) } });
+		vi.mocked(pi.service.prompt).mockImplementation(async () => {
+			const actions = pi.getExtensionBindings().commandContextActions;
+			if (action === "newSession") await actions.newSession();
+			else if (action === "fork") await actions.fork("leaf");
+			else await actions.switchSession("/s1.jsonl");
+			pi.emitAgentEnd();
+		});
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/lifecycle-demo" } })); await nextTick();
+		api.sendMessage.mockClear();
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/retry" } }));
+		expect(pi.service.prompt).toHaveBeenCalledOnce();
+		expect(api.sendMessage.mock.calls.some(call => String(call[1]).includes("Nothing to retry yet"))).toBe(true);
+	});
+
 	it("surfaces extension command notifications in Telegram", async () => {
 		const { bot, pi, api } = setupBot({
 			piSessionOverrides: {
 				listSlashCommands: vi.fn().mockResolvedValue([
 					{
-						name: "compact",
+						name: "report",
 						description: "Compact context",
 						source: "extension",
 						path: "/ext/compact.ts",
@@ -3754,7 +3811,7 @@ describe("createBot", () => {
 			);
 		});
 
-		await bot.handleUpdate(createTestUpdate({ message: { text: "/compact" } }));
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/report" } }));
 		await nextTick();
 
 		expect(pi.service.bindExtensions).toHaveBeenCalledTimes(1);
@@ -3770,7 +3827,7 @@ describe("createBot", () => {
 			piSessionOverrides: {
 				listSlashCommands: vi.fn().mockResolvedValue([
 					{
-						name: "compact",
+						name: "report",
 						description: "Compact context",
 						source: "extension",
 						path: "/ext/compact.ts",
@@ -3782,19 +3839,19 @@ describe("createBot", () => {
 		const promptMock = pi.service.prompt as ReturnType<typeof vi.fn>;
 		promptMock.mockImplementation(async () => {
 			pi.getExtensionBindings()?.onError?.({
-				extensionPath: "command:compact",
+				extensionPath: "command:report",
 				event: "command",
 				error: "boom",
 			});
 		});
 
-		await bot.handleUpdate(createTestUpdate({ message: { text: "/compact" } }));
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/report" } }));
 		await nextTick();
 
 		expect(pi.service.bindExtensions).toHaveBeenCalledTimes(1);
 		expect(
 			api.sendMessage.mock.calls.some((call) =>
-				String(call[1]).includes("/compact failed"),
+				String(call[1]).includes("/report failed"),
 			),
 		).toBe(true);
 		expect(
@@ -4316,7 +4373,7 @@ describe("createBot", () => {
 		expect(unlink).toHaveBeenCalledTimes(1);
 	});
 
-	it("handles image documents and ignores non-image documents", async () => {
+	it("handles image documents and reports ordinary-document download errors", async () => {
 		const { bot, pi, api } = setupBot();
 		api.getFile.mockImplementation(async (fileId: string) => ({
 			file_id: fileId,
@@ -4363,8 +4420,89 @@ describe("createBot", () => {
 			}),
 		);
 
-		expect(api.getFile).not.toHaveBeenCalledWith("document-text-id");
+		expect(api.getFile).toHaveBeenCalledWith("document-text-id");
+		// The shared fetch fixture has no response body: report download failure instead of silently ignoring it.
+		expect(api.sendMessage.mock.calls.some((call) => String(call[1]).includes("附件下载失败"))).toBe(true);
 		expect(pi.service.prompt).toHaveBeenCalledTimes(1);
+	});
+
+	it("passes a saved ZIP path, hash, size and caption into the active session", async () => {
+		const { bot, pi, api } = setupBot();
+		const saved = { path: "C:/attachments/file-123/hbb.zip", originalName: "hbb.zip", bytes: 128, sha256: "a".repeat(64) };
+		const download = vi.spyOn(attachmentSupport, "downloadDocument").mockResolvedValue(saved);
+		try {
+			await bot.handleUpdate(createDocumentUpdate({ message: {
+				caption: "检查是否后台推送",
+				document: { file_id: "zip-id", file_unique_id: "zip-unique", file_name: "hbb.zip", mime_type: "application/zip", file_size: 128 },
+			} }));
+			expect(download).toHaveBeenCalledTimes(1);
+			await vi.waitFor(() => expect(pi.service.prompt).toHaveBeenCalledTimes(1), { timeout: 5000 });
+			const prompt = String((pi.service.prompt as ReturnType<typeof vi.fn>).mock.calls[0][0]);
+			expect(prompt).toContain(saved.path);
+			expect(prompt).toContain(saved.sha256);
+			expect(prompt).toContain("检查是否后台推送");
+			expect(api.sendMessage.mock.calls.some((call) => String(call[1]).includes("已保存"))).toBe(true);
+		} finally { download.mockRestore(); }
+	});
+
+	it("模型忙碌时接收三个普通附件并在空闲后统一提交", async () => {
+		let finish!: () => void;
+		const prompt = vi.fn().mockResolvedValue(undefined).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+		const { bot, api } = setupBot({ piSessionOverrides: { prompt } });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "先处理当前任务" } }));
+		await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+		const download = vi.spyOn(attachmentSupport, "downloadDocument").mockImplementation(async (_api, _token, document) => ({
+			path: `C:/attachments/${document.file_name}`, originalName: document.file_name!, bytes: 12, sha256: "a".repeat(64),
+		}));
+		try {
+			for (const name of ["one.txt", "two.log", "three.apk"]) {
+				await bot.handleUpdate(createDocumentUpdate({ message: { caption: "检查这份日志", document: {
+					file_id: name, file_unique_id: name, file_name: name, mime_type: "application/octet-stream", file_size: 12,
+				} } }));
+			}
+			await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(3));
+			expect(prompt).toHaveBeenCalledTimes(1);
+			expect(api.sendMessage.mock.calls.some(call => String(call[1]).includes("three.apk"))).toBe(true);
+			finish();
+			await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(2), { timeout: 5000 });
+			const batch = String(prompt.mock.calls[1][0]);
+			for (const name of ["one.txt", "two.log", "three.apk"]) expect(batch).toContain(name);
+			expect(batch).toContain("收到 3 个附件");
+		} finally { finish(); download.mockRestore(); }
+	});
+
+	it("取消附件队列不终止当前模型任务", async () => {
+		let finish!: () => void;
+		const prompt = vi.fn().mockResolvedValue(undefined).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+		const { bot, pi, api } = setupBot({ piSessionOverrides: { prompt } });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "处理任务" } }));
+		await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+		const download = vi.spyOn(attachmentSupport, "downloadDocument").mockResolvedValue({
+			path: "C:/attachments/log.txt", originalName: "log.txt", bytes: 12, sha256: "a".repeat(64),
+		});
+		try {
+			await bot.handleUpdate(createDocumentUpdate({ message: { document: {
+				file_id: "log", file_unique_id: "log", file_name: "log.txt", mime_type: "text/plain", file_size: 12,
+			} } }));
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/cancelattachments" } }));
+			expect(api.sendMessage.mock.calls.some(call => String(call[1]).includes("已取消当前聊天/话题"))).toBe(true);
+			expect(pi.service.abort).not.toHaveBeenCalled();
+			expect(prompt).toHaveBeenCalledTimes(1);
+		} finally { finish(); download.mockRestore(); }
+	});
+
+	it("accepts documents with no MIME type and redacts download failures", async () => {
+		const { bot, pi, api } = setupBot();
+		const download = vi.spyOn(attachmentSupport, "downloadDocument").mockRejectedValue(new Error("TEST_SECRET"));
+		try {
+			await bot.handleUpdate(createDocumentUpdate({ message: {
+				document: { file_id: "zip-id", file_unique_id: "zip-unique", file_name: "hbb.zip", mime_type: undefined, file_size: 128 },
+			} }));
+			expect(download).toHaveBeenCalledTimes(1);
+			expect(pi.service.prompt).not.toHaveBeenCalled();
+			expect(api.sendMessage.mock.calls.some((call) => String(call[1]).includes("附件下载失败"))).toBe(true);
+			expect(JSON.stringify(api.sendMessage.mock.calls)).not.toContain("TEST_SECRET");
+		} finally { download.mockRestore(); }
 	});
 
 	it("blocks voice messages while processing and reports transcription failures", async () => {
@@ -4443,16 +4581,12 @@ describe("createBot", () => {
 		);
 	});
 
-	it("blocks new messages while processing and auto-creates a session when needed", async () => {
+	it("忙碌文字排队后顺序处理, 无会话时仍自动创建", async () => {
 		let resolvePrompt!: () => void;
 		const busy = setupBot({
 			piSessionOverrides: {
-				prompt: vi.fn().mockImplementation(
-					() =>
-						new Promise<void>((resolve) => {
-							resolvePrompt = resolve;
-						}),
-				),
+				prompt: vi.fn().mockResolvedValue(undefined).mockImplementationOnce(
+					() => new Promise<void>(resolve => { resolvePrompt = resolve; })),
 			},
 		});
 
@@ -4464,12 +4598,12 @@ describe("createBot", () => {
 			createTestUpdate({ message: { text: "second" } }),
 		);
 
-		expect(busy.api.sendMessage.mock.calls.at(-1)?.[1]).toContain(
-			"Still working on previous message...",
-		);
-
+		expect(busy.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("消息已排队");
+		expect(busy.pi.service.prompt).toHaveBeenCalledTimes(1);
 		resolvePrompt();
 		await first;
+		await vi.waitFor(() => expect(busy.pi.service.prompt).toHaveBeenCalledTimes(2));
+		expect(busy.pi.service.prompt).toHaveBeenNthCalledWith(2, "second");
 
 		const noSession = setupBot({
 			piSessionOverrides: {
@@ -4488,6 +4622,179 @@ describe("createBot", () => {
 
 		expect(noSession.pi.service.newSession).toHaveBeenCalledTimes(1);
 		expect(noSession.pi.service.prompt).toHaveBeenCalledWith("start over");
+	});
+
+	it("未选择会话的私聊话题不会因 session 消耗启动恢复上下文", async () => {
+		const { bot, registry, api } = setupBot();
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/session", chat: { id: ALLOWED_USER_ID, type: "private" }, message_thread_id: 909 } }));
+		expect(api.sendMessage.mock.calls[0]?.[1]).toContain("no active session");
+		expect(api.sendMessage.mock.calls[0]?.[2]?.message_thread_id).toBe(909);
+		expect(registry.registry.getOrCreate).not.toHaveBeenCalledWith({ chatId: ALLOWED_USER_ID, messageThreadId: 909 });
+	});
+
+	it("重启后首次 session 即恢复上下文并显示历史按钮, 无需先 start", async () => {
+		const info = { sessionId: "history-a", sessionFile: "/history/a.jsonl", workspace: "/workspace" };
+		const getBranch = vi.fn().mockReturnValue([{ type: "message", timestamp: "2026-01-01T00:00:00Z", message: { role: "user", content: "历史对话原文" } }]);
+		const { bot, api, registry } = setupBot({ piSessionOverrides: {
+			getInfo: vi.fn().mockReturnValue(info), getSession: vi.fn().mockReturnValue({ sessionManager: { getBranch, getLeafId: () => "leaf" } }),
+		} });
+		registry.registry.remove({ chatId: ALLOWED_CHAT_ID });
+		expect(registry.registry.get({ chatId: ALLOWED_CHAT_ID })).toBeUndefined();
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/session" } }));
+		expect(registry.registry.getOrCreate).toHaveBeenCalledTimes(1);
+		const button = getReplyMarkupButtons(api, api.sendMessage.mock.calls.length - 1).find(item => item.text === "查看聊天记录")!;
+		expect(button).toBeDefined(); expect(getBranch).not.toHaveBeenCalled();
+		await bot.handleUpdate(createCallbackUpdate(button.callback_data));
+		expect(getBranch).toHaveBeenCalledTimes(2);
+		expect(api.sendMessage.mock.calls.some(call => String(call[1]).includes("历史对话原文"))).toBe(true);
+		const restored = registry.getSession()!.service;
+		expect(restored.prompt).not.toHaveBeenCalled(); expect(restored.newSession).not.toHaveBeenCalled();
+	});
+
+	it("session 按需恢复失败时说明原因类别, 不泄露底层错误", async () => {
+		const { bot, api, registry } = setupBot();
+		registry.registry.remove({ chatId: ALLOWED_CHAT_ID });
+		vi.mocked(registry.registry.getOrCreate).mockRejectedValueOnce(new Error("PRIVATE_TOKEN_MESSAGE"));
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/session" } }));
+		expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("无法恢复当前会话");
+		expect(JSON.stringify(api.sendMessage.mock.calls)).not.toContain("PRIVATE_TOKEN_MESSAGE");
+	});
+
+	it("已有服务缺少活跃句柄时明确选择会话, 不额外调用 newSession", async () => {
+		const { bot, pi, api } = setupBot({ piSessionOverrides: { hasActiveSession: vi.fn().mockReturnValue(false) } });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/session" } }));
+		expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("先使用 /sessions");
+		expect(pi.service.newSession).not.toHaveBeenCalled(); expect(pi.service.prompt).not.toHaveBeenCalled();
+	});
+
+	it("直接或按钮选择会话后立即显示记录, 名称关联且不显示路径或 ID",  async () => {
+		for (const picker of [false, true]) {
+			const info = { sessionId: "history-selected", sessionFile: "/history/selected.jsonl", workspace: "/workspace", sessionName: "修复会话界面" };
+			const getBranch = vi.fn().mockReturnValue([{ type: "message", message: { role: "assistant", content: [{ type: "text", text: "选中会话的聊天记录" }] } }]);
+			const { bot, pi, api } = setupBot({ piSessionOverrides: {
+				getInfo: vi.fn().mockReturnValue(info), switchSession: vi.fn().mockResolvedValue({ ...info, cancelled: false }),
+				getSession: vi.fn().mockReturnValue({ sessionManager: { getBranch, getLeafId: () => "leaf" } }),
+			} });
+			await bot.handleUpdate(createTestUpdate({ message: { text: picker ? "/sessions" : "/sessions /s1.jsonl" } }));
+			if (picker) await bot.handleUpdate(createCallbackUpdate("switch_0"));
+			const switched = picker ? api.editMessageText.mock.calls[0]?.[2] : api.sendMessage.mock.calls[0]?.[1];
+			expect(String(switched)).toContain("修复会话界面");
+			expect(String(switched)).not.toContain(info.sessionFile);
+			expect(String(switched)).not.toContain(info.sessionId);
+			expect(getBranch).toHaveBeenCalled();
+			expect(api.sendMessage.mock.calls.some(call => String(call[1]).includes("选中会话的聊天记录"))).toBe(true);
+			expect(pi.service.prompt).not.toHaveBeenCalled(); expect(pi.service.switchSession).toHaveBeenCalledTimes(1);
+		}
+	});
+
+	it("队列按顺序显示全文, 可按稳定 ID 移除指定任务", async () => {
+		let finish!: () => void;
+		const prompt = vi.fn().mockResolvedValue(undefined).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+		const { bot, pi, api } = setupBot({ piSessionOverrides: { prompt } });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "first" } }));
+		await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+		try {
+			for (const text of ["<b>第二条原文</b>", "第三条\n完整换行"]) await bot.handleUpdate(createTestUpdate({ message: { text } }));
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/queue" } }));
+			const view = api.sendMessage.mock.calls.find(call => String(call[1]).startsWith("文字等待队列"))!;
+			expect(view[1]).toContain("<b>第二条原文</b>"); expect(view[1]).toContain("第三条\n完整换行");
+			expect(view[2]?.parse_mode).toBeUndefined();
+			const entity = view[2]?.entities[0];
+			expect(entity.type).toBe("code");
+			const copiedCommand = String(view[1]).slice(entity.offset, entity.offset + entity.length);
+			const id = /^\/removequeue ([a-f0-9]{16}-[1-9][0-9]*)$/.exec(copiedCommand)![1];
+			expect(String(view[1])).toContain(`移除任务: ${copiedCommand}`);
+			expect(String(view[1])).not.toContain("点击复制");
+			expect(view[2]?.entities.map((item: any) => String(view[1]).slice(item.offset, item.offset + item.length))).toEqual(expect.arrayContaining([copiedCommand]));
+			expect(view[2]?.entities.every((item: any) => String(view[1]).slice(item.offset, item.offset + item.length).startsWith("/removequeue "))).toBe(true);
+			expect(view[2]?.reply_markup).toBeUndefined();
+			const receipt = api.sendMessage.mock.calls.find(call => String(call[1]).includes("消息已排队"))!;
+			expect(receipt[1]).toContain(`移除任务: <code>/removequeue ${id}</code>`);
+			expect(receipt[1]).not.toContain("点击复制");
+			expect(receipt[1]).toContain("/queue 查看队列");
+			expect(receipt[1]).toContain("/clearqueue 清空等待消息");
+			expect(receipt[1]).not.toContain("<code>/queue</code>");
+			expect(receipt[1]).not.toContain("<code>/clearqueue</code>");
+			expect(receipt[2]?.reply_markup).toBeUndefined();
+			await bot.handleUpdate(createTestUpdate({ message: { text: copiedCommand } }));
+			expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain(`已移除等待任务 ${id}`);
+			await bot.handleUpdate(createTestUpdate({ message: { text: `/removequeue ${id}` } }));
+			expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("未找到该等待任务");
+			expect(pi.service.abort).not.toHaveBeenCalled();
+			finish(); await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(2));
+			expect(prompt).toHaveBeenNthCalledWith(2, "第三条\n完整换行");
+		} finally { finish(); }
+	});
+
+	it("中文命令面板中的队列入口可执行, 不被当作未知命令", async () => {
+		let finish!: () => void;
+		const prompt = vi.fn().mockResolvedValue(undefined).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+		const { bot, api } = setupBot({ piSessionOverrides: { prompt, listSlashCommands: vi.fn().mockResolvedValue([]) } });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "first" } }));
+		await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+		try {
+			await bot.handleUpdate(createTestUpdate({ message: { text: "waiting text" } }));
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/commands" } }));
+			const index = api.sendMessage.mock.calls.findIndex(call => String(call[1]).includes("<b>命令菜单</b>"));
+			const id = (await api.sendMessage.mock.results[index].value).message_id;
+			const context = { callback_query: { message: { message_id: id } } };
+			const button = await findPickerButton(bot, api, "queue", "telepi", context);
+			await bot.handleUpdate(createCallbackUpdate(button.callback_data, context));
+			expect(api.sendMessage.mock.calls.some(call => String(call[1]).includes("waiting text"))).toBe(true);
+			expect(prompt).toHaveBeenCalledTimes(1);
+		} finally {
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/clearqueue" } })); finish();
+		}
+	});
+
+	it("文字队列可查看和清空, 不终止当前任务", async () => {
+		let finish!: () => void;
+		const prompt = vi.fn().mockResolvedValue(undefined).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+		const { bot, pi, api } = setupBot({ piSessionOverrides: { prompt } });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "first" } }));
+		await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+		try {
+			for (const text of ["second", "third"]) await bot.handleUpdate(createTestUpdate({ message: { text } }));
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/queue" } }));
+			expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("2 条文字消息等待处理");
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/clearqueue" } }));
+			expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("已清空 2 条");
+			expect(pi.service.abort).not.toHaveBeenCalled();
+			finish(); await nextTick(); await nextTick();
+			expect(prompt).toHaveBeenCalledTimes(1);
+		} finally { finish(); }
+	});
+
+	it("中止命令和按钮都清空等待文字消息", async () => {
+		for (const viaButton of [false, true]) {
+			let finish!: () => void;
+			const prompt = vi.fn().mockResolvedValue(undefined).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+			const { bot, pi } = setupBot({ piSessionOverrides: { prompt } });
+			await bot.handleUpdate(createTestUpdate({ message: { text: "first" } }));
+			await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+			try {
+				await bot.handleUpdate(createTestUpdate({ message: { text: "second" } }));
+				await bot.handleUpdate(viaButton ? createCallbackUpdate("pi_abort") : createTestUpdate({ message: { text: "/abort" } }));
+				expect(pi.service.abort).toHaveBeenCalledTimes(1);
+				finish(); await nextTick(); await nextTick();
+				expect(prompt).toHaveBeenCalledTimes(1);
+			} finally { finish(); }
+		}
+	});
+
+	it("同一聊天的第 51 条等待文字仍正常排队", async () => {
+		let finish!: () => void;
+		const prompt = vi.fn().mockResolvedValue(undefined).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+		const { bot, api } = setupBot({ piSessionOverrides: { prompt } });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "first" } }));
+		await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+		try {
+			for (let index = 0; index < 51; index++) await bot.handleUpdate(createTestUpdate({ message: { text: `message-${index}` } }));
+			expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("当前等待位置 51");
+			expect(prompt).toHaveBeenCalledTimes(1);
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/clearqueue" } }));
+			expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("已清空 51 条");
+		} finally { finish(); }
 	});
 
 	it("blocks commands while switching sessions", async () => {
@@ -4789,7 +5096,7 @@ describe("createBot", () => {
 			createTestUpdate({ message: { text: "/new" } }),
 		);
 		expect(failedNew.api.sendMessage.mock.calls[0]?.[1]).toContain(
-			"new failed",
+			"/new 未完成",
 		);
 
 		const sameWorkspaceNewUnavailable = setupBot({
@@ -4805,7 +5112,7 @@ describe("createBot", () => {
 			},
 		});
 		await sameWorkspaceNewUnavailable.bot.handleUpdate(
-			createTestUpdate({ message: { text: "/new" } }),
+			createTestUpdate({ message: { text: "/new --workspace" } }),
 		);
 		expect(
 			sameWorkspaceNewUnavailable.api.sendMessage.mock.calls[0]?.[1],
@@ -4924,7 +5231,7 @@ describe("createBot", () => {
 			},
 		});
 		await cancelledWorkspace.bot.handleUpdate(
-			createTestUpdate({ message: { text: "/new" } }),
+			createTestUpdate({ message: { text: "/new --workspace" } }),
 		);
 		await cancelledWorkspace.bot.handleUpdate(createCallbackUpdate("newws_1"));
 		expect(
@@ -5087,46 +5394,122 @@ describe("createBot", () => {
 		expect(longResponse.api.sendMessage.mock.calls.length).toBeGreaterThan(1);
 	});
 
+	it("通知记录按钮经过白名单后调用原会话展示入口, 不提交模型", async () => {
+		const original = sessionWindowModule.createSessionWindows;
+		const show = vi.fn(async () => {});
+		const factory = vi.spyOn(sessionWindowModule, "createSessionWindows").mockImplementationOnce(deps => {
+			const controller = original(deps);
+			controller.showNotification = show;
+			return controller;
+		});
+		try {
+			const { bot, pi, api } = setupBot();
+			const key = sessionNotificationKey("notice-session");
+			await bot.handleUpdate(createCallbackUpdate(`nr_42_${key}`, { callback_query: { message: { chat: { id: ALLOWED_USER_ID, type: "private" } } } }));
+			expect(show).toHaveBeenCalledWith(expect.anything(), 42, key, undefined);
+			await bot.handleUpdate(createCallbackUpdate(`nrf_42_${key}`, { callback_query: { message: { chat: { id: ALLOWED_USER_ID, type: "private" } } } }));
+			expect(show).toHaveBeenCalledWith(expect.anything(), 42, key, true);
+			expect(pi.service.prompt).not.toHaveBeenCalled();
+			expect(api.sendMessage).not.toHaveBeenCalled();
+		} finally { factory.mockRestore(); }
+	});
+
+	it("通知开关绕过任务队列, 主聊天显示且重建机器人后仍保持关闭", async () => {
+		const directory = mkdtempSync(path.join(tmpdir(), "telepi-notify-command-"));
+		const previous = process.env.TELEPI_CONFIG;
+		process.env.TELEPI_CONFIG = path.join(directory, "config.env");
+		try {
+			const { bot, api, pi } = setupBot();
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/notifications", message_thread_id: 42 } }));
+			expect(api.sendMessage.mock.calls[0][1]).toContain("全局通知: 开启");
+			expect(api.sendMessage.mock.calls[0][2].message_thread_id).toBeUndefined();
+			await bot.handleUpdate(createCallbackUpdate("task_notify_off_panel"));
+			expect(api.answerCallbackQuery).toHaveBeenCalledWith("cb_1", { text: "全局通知已关闭" });
+			expect(pi.service.prompt).not.toHaveBeenCalled();
+			const restarted = setupBot();
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/notifications" } }));
+			expect(restarted.api.sendMessage.mock.calls[0][1]).toContain("全局通知: 关闭");
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/commands" } }));
+			const message = { message_id: 2 };
+			await restarted.bot.handleUpdate(createCallbackUpdate("cmd_filter_telepi", { callback_query: { message } }));
+			let notificationButton: { callback_data: string } | undefined;
+			for (let page = 0; page < 6 && !notificationButton; page++) {
+				await restarted.bot.handleUpdate(createCallbackUpdate(`cmd_page_${page}`, { callback_query: { message } }));
+				notificationButton = getEditedReplyMarkupButtons(restarted.api, restarted.api.editMessageText.mock.calls.length - 1).find(button => button.text.includes("/notifications"));
+			}
+			expect(notificationButton).toBeDefined();
+			await restarted.bot.handleUpdate(createCallbackUpdate(notificationButton!.callback_data, { callback_query: { message } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("全局通知: 关闭");
+			const sessionKey = sessionNotificationKey(restarted.pi.service.getInfo().sessionId);
+			await restarted.bot.handleUpdate(createCallbackUpdate(`tn_s_on_${sessionKey}_p`));
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/notifications" } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("本会话通知: 开启");
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("当前会话: 发送通知");
+			await restarted.bot.handleUpdate(createCallbackUpdate(`tn_g_on_${sessionKey}_p`));
+			await restarted.bot.handleUpdate(createCallbackUpdate(`tn_s_off_${sessionKey}_p`));
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/notifications" } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("当前会话: 不发送通知");
+			await restarted.bot.handleUpdate(createCallbackUpdate(`tn_s_inherit_${sessionKey}_p`));
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/notifications" } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("本会话通知: 跟随全局");
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("当前会话: 发送通知");
+			expect(restarted.pi.service.prompt).not.toHaveBeenCalled();
+		} finally {
+			if (previous === undefined) delete process.env.TELEPI_CONFIG; else process.env.TELEPI_CONFIG = previous;
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	it("未授权用户不能查看或更改通知开关", async () => {
+		const directory = mkdtempSync(path.join(tmpdir(), "telepi-notify-auth-"));
+		const previous = process.env.TELEPI_CONFIG;
+		process.env.TELEPI_CONFIG = path.join(directory, "config.env");
+		try {
+			const { bot, api, pi } = setupBot();
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/notifications", from: { id: 999, is_bot: false, first_name: "Eve" } } }));
+			await bot.handleUpdate(createCallbackUpdate("task_notify_off_notice", { callback_query: { from: { id: 999, is_bot: false, first_name: "Eve" } } }));
+			await bot.handleUpdate(createCallbackUpdate(`tn_s_on_${sessionNotificationKey("other-session")}_p`, { callback_query: { from: { id: 999, is_bot: false, first_name: "Eve" } } }));
+			await bot.handleUpdate(createCallbackUpdate(`nr_42_${sessionNotificationKey("other-session")}`, { callback_query: { from: { id: 999, is_bot: false, first_name: "Eve" } } }));
+			expect(api.sendMessage.mock.calls[0][1]).toBe("Unauthorized");
+			expect(api.answerCallbackQuery).toHaveBeenCalledWith("cb_1", { text: "Unauthorized" });
+			expect(pi.service.prompt).not.toHaveBeenCalled();
+			expect(existsSync(path.join(directory, "task-notifications.json"))).toBe(false);
+		} finally {
+			if (previous === undefined) delete process.env.TELEPI_CONFIG; else process.env.TELEPI_CONFIG = previous;
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
 	it("registers bot commands", async () => {
 		const { bot, api } = setupBot();
 
 		await registerCommands(bot);
 
-		expect(api.setMyCommands).toHaveBeenCalledWith(
-			[
-				{ command: "start", description: "Welcome and session info" },
-				{ command: "help", description: "Show commands and usage tips" },
-				{ command: "commands", description: "Browse TelePi and Pi commands" },
-				{ command: "new", description: "Start a new session" },
-				{
-					command: "retry",
-					description: "Retry the last prompt in this chat/topic",
-				},
-				{ command: "handback", description: "Hand session back to Pi CLI" },
-				{ command: "abort", description: "Cancel current operation" },
-				{ command: "session", description: "Current session details" },
-				{
-					command: "sessions",
-					description: "List and switch sessions (or /sessions <path|id>)",
-				},
-				{
-					command: "context",
-					description: "Show context usage and session stats",
-				},
-				{ command: "model", description: "Switch AI model" },
-				{ command: "thinking", description: "Set thinking level" },
-				{ command: "tree", description: "View and navigate the session tree" },
-				{
-					command: "branch",
-					description: "Navigate to a tree entry (/branch <id>)",
-				},
-				{
-					command: "label",
-					description: "Label an entry (/label [name] or /label <id> <name>)",
-				},
-			],
-			undefined,
-		);
+		expect(api.setMyCommands).toHaveBeenCalledWith(expect.arrayContaining([
+			{ command: "start", description: "查看欢迎信息和会话状态" },
+			{ command: "queue", description: "按顺序查看等待消息全文和任务 ID" },
+			{ command: "removequeue", description: "移除指定等待任务, 用法: /removequeue 任务ID" },
+			{ command: "history", description: "分页查看当前会话聊天记录, 可附页码" },
+			{ command: "notifications", description: "开启或关闭本聊天的任务完成通知" },
+		]), undefined);
+		expect(api.setMyCommands.mock.calls[0][0]).toHaveLength(buildChatScopedCommands([]).length);
+	});
+
+	it("启动菜单注册同步刷新白名单私聊作用域", async () => {
+		const { bot, api } = setupBot();
+		await registerCommands(bot, [ALLOWED_CHAT_ID]);
+		expect(api.setMyCommands).toHaveBeenCalledTimes(2);
+		expect(api.setMyCommands).toHaveBeenLastCalledWith(expect.arrayContaining([
+			expect.objectContaining({ command: "queue", description: "按顺序查看等待消息全文和任务 ID" }),
+		]), expect.objectContaining({ scope: { type: "chat", chat_id: ALLOWED_CHAT_ID } }));
+	});
+
+	it("单个私聊菜单刷新失败不阻断其他菜单刷新", async () => {
+		const { bot, api } = setupBot();
+		api.setMyCommands.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("chat not found")).mockResolvedValue(true);
+		await registerCommands(bot, [111, 222]);
+		expect(api.setMyCommands).toHaveBeenCalledTimes(3);
+		expect(api.setMyCommands).toHaveBeenLastCalledWith(expect.any(Array), expect.objectContaining({ scope: { type: "chat", chat_id: 222 } }));
 	});
 
 	it("blocks commands when piSession.isStreaming() returns true", async () => {
@@ -5318,9 +5701,9 @@ describe("createBot", () => {
 			},
 		});
 
-		// Set up workspace picks
-		await bot.handleUpdate(createTestUpdate({ message: { text: "/new" } }));
-		// Click a workspace button
+		// 显式进入 TelePi 工作目录选择, 裸 /new 不再显示选择器
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/new --workspace" } }));
+		// 点击工作目录按钮
 		await bot.handleUpdate(createCallbackUpdate("newws_0"));
 
 		expect(api.editMessageText.mock.calls.at(-1)?.[2]).toContain("Failed:");

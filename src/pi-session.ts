@@ -26,6 +26,7 @@ import {
 	SessionManager,
 	type SessionStats,
 	SettingsManager,
+	resolveModelScopeWithDiagnostics,
 	type SlashCommandInfo,
 } from "@earendil-works/pi-coding-agent";
 
@@ -569,6 +570,7 @@ async function createPiSessionHandle(
 		const scopedModels = await resolveScopedModels(
 			services.settingsManager,
 			modelRegistry,
+			modelRuntime,
 		);
 		const hasExistingSession =
 			sessionStartEvent?.reason !== "new" &&
@@ -786,6 +788,7 @@ export class PiSessionService {
 		const deduped = new Map<string, SlashCommandInfo>();
 
 		for (const command of commands) {
+			if (command.source === "skill" && this.getSession().settingsManager?.getEnableSkillCommands?.() === false) continue;
 			const name = command.name.replace(/^\/+/, "").trim();
 			if (!name || deduped.has(name)) {
 				continue;
@@ -799,6 +802,17 @@ export class PiSessionService {
 		return [...deduped.values()].sort((left, right) =>
 			left.name.localeCompare(right.name),
 		);
+	}
+
+	/** 参数候选直接读取当前扩展的 SDK 补全器, 不维护另一套子命令枚举 */
+	async getCommandArgumentCompletions(name: string, prefix = ""): Promise<Array<{ value: string; label: string }>> {
+		try {
+			const command = this.getSession().extensionRunner?.getCommand(name);
+			if (!command?.getArgumentCompletions) return [];
+			const items = await command.getArgumentCompletions(prefix);
+			if (!Array.isArray(items)) return [];
+			return items.filter(item => item && typeof item.value === "string" && item.value.trim() && item.value.length <= 2048 && !/[\x00-\x1f\x7f]/.test(item.value)).slice(0, 256).map(item => ({ value: item.value, label: typeof item.label === "string" && item.label ? item.label : item.value }));
+		} catch { return []; }
 	}
 
 	async abort(): Promise<void> {
@@ -926,7 +940,9 @@ export class PiSessionService {
 	}
 
 	getThinkingLevels(): ThinkingLevel[] {
-		const model = this.getSession().model;
+		const session = this.getSession();
+		if (typeof session.getAvailableThinkingLevels === "function") return session.getAvailableThinkingLevels();
+		const model = session.model;
 		return model
 			? (getSupportedThinkingLevels(model) as ThinkingLevel[])
 			: [];
@@ -1245,6 +1261,29 @@ export class PiSessionService {
 
 	async reload(): Promise<void> {
 		await this.getSession().reload();
+	}
+
+	/** 使用 SDK 的导入流程, 保持原 ID、工作目录以及替换后的订阅和扩展绑定 */
+	async importSession(input: string): Promise<{ cancelled: boolean }> {
+		const previousSession = this.getSession();
+		const previousWorkspace = this.currentWorkspace;
+		const result = await this.getHandle().runtime.importFromJsonl(resolveSessionPathForRuntime(input));
+		await this.rebindAfterRuntimeSessionReplacement(previousSession, previousWorkspace);
+		return result;
+	}
+
+	/** 与 Pi 使用同一范围解析器, 仅在显式确认后由命令层调用并保存 */
+	async setModelScope(patterns: string[] | undefined): Promise<string[]> {
+		const resolved = patterns?.length
+			? await resolveModelScopeWithDiagnostics(patterns, this.getHandle().runtime.services.modelRuntime)
+			: { scopedModels: [], diagnostics: [] };
+		if (patterns?.length && !resolved.scopedModels.length) throw new Error("模型范围没有匹配项, 未修改设置");
+		const manager = this.getSession().settingsManager;
+		manager.setEnabledModels(patterns);
+		await manager.flush();
+		if (manager.drainErrors().length) throw new Error("模型范围保存结果未确认");
+		this.getSession().setScopedModels(resolved.scopedModels);
+		return resolved.diagnostics.map(item => item.message);
 	}
 
 	setLabel(targetId: string, label: string): void {
