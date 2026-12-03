@@ -1,3 +1,4 @@
+import { sendTaskCompletion } from "./task-completion.js";
 import { Api as TelegramFileApi } from "grammy";
 import { createDocumentSender } from "./outbound-document.js";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -45,6 +46,7 @@ interface CreatePromptHandlerOptions {
 	toolVerbosity: ToolVerbosity;
 	editDebounceMs: number;
 	typingIntervalMs: number;
+	sendCompletion?: typeof sendTaskCompletion;
 	isBusy: (target: PiSessionContext) => boolean;
 	taskRunner: ChatTaskRunner;
 	ensureActiveSession: (
@@ -126,7 +128,11 @@ async function runPromptFlow(
 	let isFlushing = false;
 	let flushPending = false;
 	let finalized = false;
-
+	// telepi-windows-task-completion-v1: 只在正常结束且正文送达后通知主聊天
+	let taskCompleted = false;
+	let completionReply: string | undefined;
+	// telepi-windows-session-notifications-v3: 在本轮开始时固定会话身份
+	const notificationSessionId = piSession.getInfo?.().sessionId;
 
 	const typingInterval = setInterval(() => {
 		void sendChatAction(bot.api, target, "typing").catch(() => {});
@@ -146,10 +152,11 @@ async function runPromptFlow(
 
 	const renderPreview = (): RenderedChunk => {
 		const previewText = buildStreamingPreview(accumulatedText);
-		return renderMarkdownChunkWithinLimit(previewText);
+		return renderMarkdownChunkWithinLimit((process.env.TELEPI_HISTORY_TOPICS === "1" ? "🟢🤖 **助手**\n\n" : "") + previewText);
 	};
 
 	const buildFinalResponseText = (text: string): string => {
+		if (process.env.TELEPI_HISTORY_TOPICS === "1" && text.trim()) text = "🟢🤖 **助手**\n\n" + text;
 		if (toolVerbosity !== "summary") {
 			return text.trim();
 		}
@@ -544,6 +551,10 @@ async function runPromptFlow(
 				);
 			});
 		},
+		onTaskSettled: (outcome) => {
+			taskCompleted = !outcome.aborted && !outcome.failed;
+			completionReply = outcome.reply;
+		},
 		onAgentEnd: () => {
 			void finalizeResponse().catch((error) => {
 				console.error("Failed to finalize Telegram response message", error);
@@ -558,7 +569,13 @@ async function runPromptFlow(
 			await piSession.prompt(userText);
 		}
 		await finalizeResponse();
-
+		if (taskCompleted) {
+			try {
+				await (deps.sendCompletion ?? sendTaskCompletion)(bot.api, target, { question: userText, reply: completionReply ?? accumulatedText, sessionId: notificationSessionId }, bot.botInfo?.username);
+			} catch {
+				console.error("完成通知未能发送到主聊天, 不重试、不回退到当前话题");
+			}
+		}
 	} catch (error) {
 		const errorAfterFinalization = finalized;
 		finalized = true;

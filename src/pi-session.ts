@@ -1512,6 +1512,36 @@ export class PiSessionRegistry {
 		return createPromise;
 	}
 
+	/** 把空闲的同一会话交给独立窗口, 不复制句柄或让两个服务写入同一文件 */
+	claimSession(context: PiSessionContext, sessionId: string, sessionFile: string,
+		canMove: (source: PiSessionContext) => boolean): PiSessionService | undefined {
+		const targetKey = getPiSessionContextKey(context);
+		if (this.inflight.has(targetKey)) throw new Error("窗口会话正在初始化");
+		const target = this.services.get(targetKey);
+		if (target?.hasActiveSession()) {
+			const info = target.getInfo();
+			if (info.sessionId !== sessionId || info.sessionFile !== sessionFile) throw new Error("窗口已经绑定其他会话");
+			return target;
+		}
+		for (const [key, service] of this.services) {
+			if (!service.hasActiveSession()) continue;
+			const info = service.getInfo();
+			if (info.sessionId !== sessionId || info.sessionFile !== sessionFile) continue;
+			const prefix = `${String(context.chatId)}::`;
+			if (!key.startsWith(prefix)) throw new Error("会话正由其他聊天使用");
+			const thread = key.slice(prefix.length);
+			const source: PiSessionContext = { chatId: context.chatId,
+				...(thread === "root" ? {} : { messageThreadId: Number(thread) }) };
+			if (service.isStreaming() || !canMove(source)) throw new Error("原会话有任务运行, 请完成后再打开窗口");
+			this.bumpGeneration(key);
+			this.bumpGeneration(targetKey);
+			this.services.delete(key);
+			this.services.set(targetKey, service);
+			return service;
+		}
+		return undefined;
+	}
+
 	remove(context: PiSessionContext): void {
 		const key = getPiSessionContextKey(context);
 		this.bumpGeneration(key);

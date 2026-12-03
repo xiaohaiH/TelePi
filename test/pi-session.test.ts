@@ -2516,6 +2516,27 @@ describe("PiSessionService", () => {
 		);
 	});
 
+	it("将同一会话句柄交给独立聊天窗口, 不重复创建 SDK 或保留原窗口写入者", async () => {
+		const registry = await PiSessionRegistry.create(createConfig({ piSessionPath: "/sessions/A.jsonl" }));
+		const source = await registry.getOrCreate({ chatId: 1 });
+		const info = source.getInfo();
+		const destination = { chatId: 1, messageThreadId: 42 };
+		expect(registry.claimSession(destination, info.sessionId, info.sessionFile!, () => true)).toBe(source);
+		expect(registry.get({ chatId: 1 })).toBeUndefined();
+		expect(registry.get(destination)).toBe(source);
+		expect(registry.claimSession(destination, info.sessionId, info.sessionFile!, () => true)).toBe(source);
+		expect(mockState.createAgentSession).toHaveBeenCalledTimes(1);
+	});
+
+	it("原上下文忙碌或来自其他聊天时不移动会话", async () => {
+		const registry = await PiSessionRegistry.create(createConfig({ piSessionPath: "/sessions/A.jsonl" }));
+		const source = await registry.getOrCreate({ chatId: 1 });
+		const info = source.getInfo();
+		expect(() => registry.claimSession({ chatId: 1, messageThreadId: 42 }, info.sessionId, info.sessionFile!, () => false)).toThrow("任务运行");
+		expect(() => registry.claimSession({ chatId: 2, messageThreadId: 42 }, info.sessionId, info.sessionFile!, () => true)).toThrow("其他聊天");
+		expect(registry.get({ chatId: 1 })).toBe(source);
+	});
+
 	it("creates independent services per Telegram context", async () => {
 		const registry = await PiSessionRegistry.create(
 			createConfig({ piSessionPath: "/sessions/bootstrap.jsonl" }),
