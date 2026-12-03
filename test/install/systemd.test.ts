@@ -83,7 +83,11 @@ describe("SystemdManager", () => {
 
   function createLinuxContext(): TelePiInstallContext {
     const cliModuleUrl = pathToFileURL(path.join(packageRoot, "dist", "cli.js")).href;
-    return resolveTelePiInstallContext(cliModuleUrl);
+    const context = resolveTelePiInstallContext(cliModuleUrl);
+    // 渲染 Linux unit 时使用 Linux 语义路径, 实际写入文件的路径仍留在测试临时目录
+    return { ...context, workingDirectory: "/home/test", nodeExecutablePath: "/usr/bin/node", pathEnvironment: "/usr/bin:/bin",
+      cliEntrypointPath: "/opt/telepi/dist/cli.js", configPath: "/home/test/.config/telepi/config.env",
+      serviceUnitStdoutPath: "/home/test/logs/telepi.out.log", serviceUnitStderrPath: "/home/test/logs/telepi.err.log" };
   }
 
   describe("buildSystemdUnit", () => {
@@ -124,13 +128,13 @@ describe("SystemdManager", () => {
 
     it("quotes systemd values that contain whitespace", () => {
       const ctx = createLinuxContext();
-      ctx.workingDirectory = path.join(tempDir, "work dir");
-      ctx.nodeExecutablePath = path.join(tempDir, "node dir", "node");
-      ctx.cliEntrypointPath = path.join(tempDir, "TelePi checkout", "dist", "cli.js");
-      ctx.configPath = path.join(tempDir, "config dir", "config.env");
-      ctx.pathEnvironment = `${path.join(tempDir, "bin dir")}:/usr/bin`;
-      ctx.serviceUnitStdoutPath = path.join(tempDir, "log dir", "telepi.out.log");
-      ctx.serviceUnitStderrPath = path.join(tempDir, "log dir", "telepi.err.log");
+      ctx.workingDirectory = "/home/test/work dir";
+      ctx.nodeExecutablePath = "/home/test/node dir/node";
+      ctx.cliEntrypointPath = "/home/test/TelePi checkout/dist/cli.js";
+      ctx.configPath = "/home/test/config dir/config.env";
+      ctx.pathEnvironment = "/home/test/bin dir:/usr/bin";
+      ctx.serviceUnitStdoutPath = "/home/test/log dir/telepi.out.log";
+      ctx.serviceUnitStderrPath = "/home/test/log dir/telepi.err.log";
 
       const unit = buildSystemdUnit(ctx);
 
@@ -190,7 +194,7 @@ describe("SystemdManager", () => {
       writeSystemdUnit(ctx);
 
       // Change a path that affects the rendered output
-      ctx.workingDirectory = path.join(tempDir, "new-workdir");
+      ctx.workingDirectory = "/home/test/new-workdir";
       const written = writeSystemdUnit(ctx);
 
       expect(written).toBe(true);

@@ -87,7 +87,7 @@ describe("install helpers", () => {
       PATH: "/opt/homebrew/bin:/usr/bin",
       UID: "501",
     };
-    Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
   });
 
   afterEach(() => {
@@ -335,12 +335,17 @@ describe("install helpers", () => {
     expect(status.configSource).toBe("launchd-env");
   });
 
-  it("reports the installed extension as a symlink when it points to the package source", () => {
+  it("reports the installed extension as a symlink when it points to the package source", (test) => {
     const cliModuleUrl = pathToFileURL(path.join(packageRoot, "dist", "cli.js")).href;
     const context = resolveTelePiInstallContext(cliModuleUrl);
 
     mkdirSync(path.dirname(context.extensionDestinationPath), { recursive: true });
-    symlinkSync(context.extensionSourcePath, context.extensionDestinationPath);
+    try { symlinkSync(context.extensionSourcePath, context.extensionDestinationPath); }
+    catch (error) {
+      // Windows 普通用户可能没有创建文件符号链接的权限, 只跳过明确的权限不足
+      if (process.env.OS === "Windows_NT" && (error as NodeJS.ErrnoException).code === "EPERM") { test.skip(); return; }
+      throw error;
+    }
 
     const status = getTelePiStatus(cliModuleUrl);
 
@@ -390,9 +395,9 @@ describe("install helpers", () => {
     expect(context.platform).toBe("linux");
     // Linux-specific fields populated
     expect(context.systemdTemplatePath).toContain("telepi.service");
-    expect(context.serviceUnitPath).toContain(".config/systemd/user/telepi.service");
+    expect(context.serviceUnitPath).toBe(path.join(homeDir, ".config", "systemd", "user", "telepi.service"));
     expect(context.serviceUnitName).toBe("telepi");
-    expect(context.serviceUnitLogsDirectory).toContain(".local/state/telepi/logs");
+    expect(context.serviceUnitLogsDirectory).toBe(path.join(homeDir, ".local", "state", "telepi", "logs"));
     expect(context.serviceUnitStdoutPath).toContain("telepi.out.log");
     expect(context.serviceUnitStderrPath).toContain("telepi.err.log");
     // macOS fields NOT populated on Linux
@@ -409,7 +414,7 @@ describe("install helpers", () => {
 
     expect(context.platform).toBe("darwin");
     expect(context.launchdTemplatePath).toContain("com.telepi.plist");
-    expect(context.launchAgentPath).toContain("LaunchAgents/com.telepi.plist");
+    expect(context.launchAgentPath).toBe(path.join(homeDir, "Library", "LaunchAgents", "com.telepi.plist"));
     expect(context.launchAgentLabel).toBe("com.telepi");
     // Linux fields NOT populated on macOS
     expect(context.systemdTemplatePath).toBeUndefined();
