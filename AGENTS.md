@@ -21,5 +21,18 @@ Recent history favors short imperative subjects, usually Conventional Commit sty
 ## Security & Configuration Tips
 Keep secrets in `.env`; never commit bot tokens or Pi auth files. `TELEGRAM_ALLOWED_USER_IDS` is required and should stay narrowly scoped. In Docker, preserve the read-only mounts for `~/.pi/agent/auth.json` and `settings.json`, and treat `/workspace` as the only writable agent workspace.
 
-## Release Automation
-npm publishing is automated through `.github/workflows/release.yml` on tag pushes matching `v*.*.*`. TelePi uses npm Trusted Publishing from GitHub Actions, so no `NPM_TOKEN` secret is required. The npm package `@futurelab-studio/telepi` must trust repo `benedict2310/TelePi` and workflow `.github/workflows/release.yml`. Standard maintainer flow: `npm version patch|minor|major` followed by `git push origin main --follow-tags`. TelePi keeps the runner's bundled npm unchanged and runs release steps with `npx --yes npm@11.10.0` because npm `11.5.1+` is required and older npm versions can fail with misleading `E404` Trusted Publishing errors. For the reusable playbook and adaptation notes for sibling repos, see `docs/npm-trusted-publishing.md`.
+## Windows 源码维护与验证
+
+- `src/` 是功能的唯一实现来源, 不新增源码注入补丁、旧版模块基线或单独补丁包
+- Windows 统一入口是 `telepi.bat`, 引导逻辑位于 `scripts/windows/`, Python 3.11+ 仅使用标准库
+- 启动入口不下载源码、不执行 Git 操作、不改写 package.json 或 package-lock.json, 依赖安装使用 npm ci
+- 凭据、配置、日志、会话和 PM2 状态必须放在仓库外, 不复制当前电脑的私有数据或专属脚本
+- 新增注释、文档字符串和交互说明用中文及英文格式标点, 机器接口名不翻译
+- 变更交互时补充模拟输入测试, 运行 `python -B -X utf8 -W error -m unittest discover -s test/windows -v`
+- 功能变更同时维护 src、test、docs/windows.md 和必要的启动逻辑, 不再维护外部安装工具的补丁链
+- 不把模拟 API、编译或进程 online 当成 Telegram 手机端验证, 记录本次真实执行结果
+- 用户未明确要求提交时不自行 commit, 用户禁止推送时不得 push, 不改远程配置、不清理用户改动
+
+## 发布边界
+
+此 fork 使用自有 npm 包名 `@xiaohaih/telepi`, 允许向该包名发布, 不再设为 private. 禁止发布到原上游包名, 发布前核对包名、版本、registry、打包清单和本机凭据排除情况. 实际 npm 发布须明确确认目标和版本, 不因允许发布就自动执行 npm publish. `.github/workflows/release.yml` 目前仍仅手动构建并上传构建产物, 不自动发布 npm 或 GitHub Release. 允许 npm 发布不等于授权 Git 提交或推送. 原上游发布说明位于 `docs/npm-trusted-publishing.md`, 仅供历史参考

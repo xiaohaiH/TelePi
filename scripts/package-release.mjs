@@ -31,6 +31,9 @@ const stagingDir = join(stagingRoot, releaseName);
 const releaseFiles = [
   ".env.example",
   "README.md",
+  "docs/windows.md",
+  "docs/source-migration.md",
+  "docs/pi-commands.md",
   "package.json",
   "package-lock.json",
   "dist",
