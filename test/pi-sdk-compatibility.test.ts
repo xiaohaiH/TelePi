@@ -2,16 +2,18 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { DefaultResourceLoader } from "@earendil-works/pi-coding-agent";
+import { DefaultResourceLoader, VERSION } from "@earendil-works/pi-coding-agent";
 
 import packageJson from "../package.json" with { type: "json" };
 
 describe("Pi SDK compatibility", () => {
   it("tracks the current Earendil Pi SDK release", () => {
     expect(packageJson.engines.node).toBe(">=22.19.0");
-    expect(packageJson.dependencies["@earendil-works/pi-agent-core"]).toBe("^0.86.1");
-    expect(packageJson.dependencies["@earendil-works/pi-ai"]).toBe("^0.86.1");
-    expect(packageJson.dependencies["@earendil-works/pi-coding-agent"]).toBe("^0.86.1");
+    expect(packageJson.dependencies["@earendil-works/pi-agent-core"]).toMatch(/^[~^]1\.7\.0$/);
+    expect(packageJson.dependencies["@earendil-works/pi-ai"]).toMatch(/^[~^]1\.7\.0$/);
+    expect(packageJson.dependencies["@earendil-works/pi-coding-agent"]).toMatch(/^[~^]1\.7\.0$/);
+    expect(packageJson.dependencies.typebox).toBe("1.3.27");
+    expect(VERSION).toMatch(/^1\.7\./);
     expect(packageJson.dependencies.undici).toBe("8.10.2");
   });
 
@@ -22,8 +24,8 @@ describe("Pi SDK compatibility", () => {
       "utf8",
     );
 
-    expect(readme).toContain("- **Node.js 22.19+**");
-    expect(releaseWorkflow).toMatch(/node-version:\s*["']?22\.19["']?/);
+    expect(readme).toContain("Node.js 22.19+");
+    expect(releaseWorkflow).toMatch(/node-version:\s*["']?24["']?/);
   });
 
   it("loads external extensions that import Earendil Pi packages", async () => {

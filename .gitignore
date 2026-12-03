@@ -1,18 +1,38 @@
 # Dependencies
 node_modules/
+.pnpm-store/
+.history/
 
 # Build output
 dist/
 artifacts/
 
-# Environment / secrets
+# 本机配置、凭据和运行状态不能进入源码仓库
 .env
+.env.*
+!.env.example
+config.env
+auth.json
+instance-lock.json
+ecosystem.config.cjs
+pm2-state/
+logs/
+attachments/
+private-history-topics-*.json
+session-windows-*.json
+task-notifications.json
 
 # Runtime workspace (Docker mount)
 workspace/
 
 # Local Pi state / extensions
 .pi/
+
+# 本地备份、缓存和测试输出
+*.bak
+__pycache__/
+*.pyc
+coverage/
 
 # macOS
 .DS_Store

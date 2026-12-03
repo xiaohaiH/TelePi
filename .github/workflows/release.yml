@@ -1,78 +1,25 @@
-name: Release
+name: Manual build
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
+  workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          # TelePi's Pi SDK requires Node 22.19.0+ (also satisfies Trusted Publishing).
-          node-version: 22.19
+          node-version: 24
           cache: npm
-
-      - name: Show Node and npm versions
-        run: |
-          node -v
-          npm -v
-          # Trusted Publishing needs npm 11+, but the runner's bundled npm can lag.
-          # Run npm 11 via npx instead of mutating the global install on the runner.
-          npx --yes npm@11.10.0 -v
-
-      - name: Verify tag matches package.json version
-        run: |
-          node --input-type=module <<'EOF'
-          import { readFileSync } from "node:fs";
-
-          const pkg = JSON.parse(readFileSync("package.json", "utf8"));
-          const tag = process.env.GITHUB_REF_NAME;
-          const expectedTag = `v${pkg.version}`;
-
-          if (tag !== expectedTag) {
-            console.error(`Tag ${tag} does not match package.json version ${pkg.version}. Expected ${expectedTag}.`);
-            process.exit(1);
-          }
-
-          console.log(`Verified release tag ${tag}.`);
-          EOF
-
-      - name: Install dependencies
-        run: npx --yes npm@11.10.0 ci
-
-      - name: Run release CI
-        run: |
-          # npm calls inside ci:release script bodies still resolve to the runner's system npm on PATH,
-          # not the npx npm@11 wrapper launched here. That's OK because only the publish step
-          # requires npm 11.5.1+ for Trusted Publishing.
-          npx --yes npm@11.10.0 run ci:release
-
-      - name: Publish package to npm
-        shell: bash
-        run: |
-          if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
-            npx --yes npm@11.10.0 publish --access public --tag next --provenance
-          else
-            npx --yes npm@11.10.0 publish --access public --provenance
-          fi
-
-      - name: Publish GitHub Release assets
-        uses: softprops/action-gh-release@v2
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build
+      # 自有 npm 包名已允许发布, 此工作流仍仅手动构建, 不执行实际发布
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
-            artifacts/*.tar.gz
-            artifacts/*.sha256
-          generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          name: telepi-build
+          path: dist/
