@@ -14,7 +14,8 @@ let nextMessageBase = 100;
 afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
 function fixture(dir?: string, enabled = true) {
   if (!dir) { dir = mkdtempSync(path.join(tmpdir(), "telepi-session-windows-")); const folder = dir; cleanup.push(() => rmSync(folder, { recursive: true, force: true })); }
-  const items = ["A", "B"].map(id => ({ id, path: `/private/${id}.jsonl`, cwd: "/project", name: `会话 ${id}`, firstMessage: `首条 ${id}`, modified: new Date(), created: new Date(), messageCount: 1 }));
+  // 固定修改时间, 不让两次取时跨毫秒导致默认 A/B 顺序偶然颠倒
+  const items = ["A", "B"].map(id => ({ id, path: `/private/${id}.jsonl`, cwd: "/project", name: `会话 ${id}`, firstMessage: `首条 ${id}`, modified: new Date("2026-01-02T00:00:00Z"), created: new Date("2026-01-01T00:00:00Z"), messageCount: 1 }));
   const services = new Map<number, any>();
   const bot = new Bot("12345:TEST");
   const me = { id: 5, is_bot: true, first_name: "Test", username: "test_bot", has_topics_enabled: true, allows_users_to_create_topics: false };
@@ -44,7 +45,8 @@ function fixture(dir?: string, enabled = true) {
     };
     services.set(target.messageThreadId, service); return service as any;
   });
-  const getOrCreateSession = vi.fn(async () => ({ listAllSessions: async () => items }) as any);
+  // 与真实服务一样返回独立列表, 避免排序重排 /open_a 和 /open_b 使用的夹具数组
+  const getOrCreateSession = vi.fn(async () => ({ listAllSessions: async () => items.map(item => ({ ...item })) }) as any);
   const controller = createSessionWindows({ bot, enabled, stateDir: dir, activate,
     getExistingSession: target => services.get(target.messageThreadId!),
     getOrCreateSession, isBusy: () => busy });
