@@ -4,7 +4,7 @@ import { notificationPreview } from "./notification-preview.js";
 import { notificationKeyboard } from "./task-notification-buttons.js";
 import { sessionNotificationKey, type NotificationState } from "./task-notification-settings.js";
 
-/** 完成通知只去同一聊天的主消息区, 问题做标题, 最终回复做两行摘要 */
+/** 完成通知只去 TG 主聊天, 不发送本机桌面通知 */
 export async function sendTaskCompletion(
   api: Context["api"],
   target: PiSessionContext,

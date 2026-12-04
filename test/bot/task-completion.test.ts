@@ -1,4 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
+import { spawn } from "node:child_process";
+vi.mock("node:child_process", async importOriginal => ({
+  ...await importOriginal<typeof import("node:child_process")>(),
+  spawn: vi.fn(),
+}));
 import { sendTaskCompletion } from "../../src/bot/task-completion.js";
 import { createPromptHandler } from "../../src/bot/prompt-handler.js";
 import { subscribeToSession } from "../../src/pi-session.js";
@@ -6,6 +11,16 @@ import { sessionNotificationKey } from "../../src/bot/task-notification-settings
 import { notificationSessionAction } from "../../src/bot/notification-session-view.js";
 
 describe("任务完成通知", () => {
+  it("完成只发送 TG 提醒, 成功或失败都不启动桌面通知进程", async () => {
+    vi.mocked(spawn).mockClear();
+    const api = { sendMessage: vi.fn(async () => ({})) };
+    await sendTaskCompletion(api as any, { chatId: 100 }, { question: "问题", reply: "回复" });
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    const failed = { sendMessage: vi.fn(async () => { throw new Error("TG failed"); }) };
+    await expect(sendTaskCompletion(failed as any, { chatId: 100 }, { question: "问题", reply: "回复" })).rejects.toThrow("TG failed");
+    expect(failed.sendMessage).toHaveBeenCalledTimes(1);
+    expect(spawn).not.toHaveBeenCalled();
+  });
   it("主聊天通知提供真实记录回调, 不再生成话题跳转 URL", async () => {
     const api = { sendMessage: vi.fn(async () => ({ message_id: 1 })) };
     await sendTaskCompletion(api as any, { chatId: 100, messageThreadId: 42 }, { question: "本轮问题<原样>", reply: "本轮回复第一行\n第二行\n第三行", sessionId: "session-A" }, "test_bot");
