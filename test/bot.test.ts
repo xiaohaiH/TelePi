@@ -552,6 +552,7 @@ function setupBot(options: SetupOptions = {}) {
 					...opts,
 				}),
 			),
+		deleteMessage: vi.fn().mockResolvedValue(true),
 		editMessageText: vi.fn().mockResolvedValue(true),
 		editMessageReplyMarkup: vi.fn().mockResolvedValue(true),
 		sendChatAction: vi.fn().mockResolvedValue(true),
@@ -575,6 +576,9 @@ function setupBot(options: SetupOptions = {}) {
 						message_thread_id: payload.message_thread_id,
 					}),
 				};
+			case "deleteMessage":
+				await api.deleteMessage(payload.chat_id, payload.message_id);
+				return { ok: true, result: true };
 			case "editMessageText":
 				await api.editMessageText(
 					payload.chat_id,

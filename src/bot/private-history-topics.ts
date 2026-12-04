@@ -14,7 +14,7 @@ import { isMessageNotModifiedError } from "./message-rendering.js";
 interface Binding { chatId: number; threadId: number; identity: string; sourceThreadId?: number; previewMessageId?: number }
 interface Snapshot {
   nonce: string; binding: Binding; createdAt: number; leaf: string | null; label: string;
-  pages: string[]; shownMessages: number; truncated: boolean; messageId?: number;
+  pages: string[]; shownMessages: number; truncated: boolean; messageId?: number; showThinking: boolean;
 }
 const positive = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0;
 const identityPattern = /^[a-f0-9]{16}$/;
@@ -28,6 +28,7 @@ function topicTitle(info: { workspace: string }, label: string) {
 /** 原生交互会话窗口. 不读取客户端路径, 绑定失效时拒绝回复, 不另建模型会话 */
 export function createPrivateHistoryTopics(deps: {
   bot: Bot<Context>; enabled: boolean; stateDir?: string;
+  showThinking?: (target: PiSessionContext) => boolean;
   getExistingSession(target: PiSessionContext): PiSessionService | undefined;
 }) {
   let ready: Promise<{ username: string }> | undefined;
@@ -110,18 +111,19 @@ export function createPrivateHistoryTopics(deps: {
     return { keyboard, text: [
       `聊天记录 (${page + 1}/${snapshot.pages.length})`, `会话: ${escapeHTML(snapshot.label)}`,
       `当前分支快照, ${snapshot.shownMessages} 条用户/助手记录. 时间为 UTC`,
-      snapshot.truncated ? "仅最近 1000 条、300000 个文字单位, 更早记录已省略" : "不含系统提示、思考和工具结果, 图片仅显示省略标记",
+      snapshot.truncated ? "仅最近 1000 条、300000 个文字单位, 更早记录已省略" : `不含系统提示和工具结果, ${snapshot.showThinking ? "包含模型思考" : "不显示思考"}, 图片仅显示省略标记`,
       "", snapshot.pages[page], "", "可在此直接回复, 继续绑定的同一个 Pi 会话. 输入 /history 页码 跳页. 翻页快照 10 分钟有效, 回复进入当前分支. 源会话未恢复或已切换时拒绝提交, 请回原任务话题重选",
     ].join("\n") };
   }
   async function sendSnapshot(binding: Binding, argument = "") {
     const active = current(binding);
     if (!active) throw new Error("原会话未恢复或已切换");
-    const history = buildHistoryPages(active.manager.getBranch());
+    const showThinking = deps.showThinking?.({ chatId: binding.chatId, messageThreadId: binding.threadId }) ?? false;
+    const history = buildHistoryPages(active.manager.getBranch(), showThinking);
     const page = argument ? Number(argument) - 1 : history.pages.length - 1;
     if (page < 0 || page >= history.pages.length) throw new Error("页码超出范围");
     prune();
-    const snapshot: Snapshot = { ...history, binding, nonce: randomBytes(8).toString("hex"), createdAt: Date.now(), leaf: active.manager.getLeafId(), label: activeSessionLabel(active.service) };
+    const snapshot: Snapshot = { ...history, showThinking, binding, nonce: randomBytes(8).toString("hex"), createdAt: Date.now(), leaf: active.manager.getLeafId(), label: activeSessionLabel(active.service) };
     const view = display(snapshot, page);
     if (binding.previewMessageId) {
       try { await deps.bot.api.editMessageText(binding.chatId, binding.previewMessageId, view.text, { parse_mode: "HTML", reply_markup: view.keyboard, link_preview_options: { is_disabled: true } }); }
@@ -237,7 +239,7 @@ export function createPrivateHistoryTopics(deps: {
         const snapshot = match && snapshots.get(match[1]);
         const active = snapshot && current(snapshot.binding);
         const page = match ? Number(match[2]) : -1;
-        if (!snapshot || Date.now() - snapshot.createdAt >= ttl || snapshot.binding.chatId !== ctx.chat.id || snapshot.binding.threadId !== target.messageThreadId || snapshot.messageId !== ctx.callbackQuery?.message?.message_id || !active || page < 0 || page >= snapshot.pages.length || (active.manager.getLeafId() !== snapshot.leaf && (!snapshot.leaf || !active.manager.getBranch().some(entry => entry.id === snapshot.leaf)))) {
+        if (!snapshot || Date.now() - snapshot.createdAt >= ttl || snapshot.binding.chatId !== ctx.chat.id || snapshot.binding.threadId !== target.messageThreadId || snapshot.messageId !== ctx.callbackQuery?.message?.message_id || !active || snapshot.showThinking !== (deps.showThinking?.(target) ?? false) || page < 0 || page >= snapshot.pages.length || (active.manager.getLeafId() !== snapshot.leaf && (!snapshot.leaf || !active.manager.getBranch().some(entry => entry.id === snapshot.leaf)))) {
           await ctx.answerCallbackQuery({ text: "历史按钮已过期或会话已变化, 请回主聊天重选后打开" }).catch(() => {}); return;
         }
         await ctx.answerCallbackQuery().catch(() => {});
@@ -302,7 +304,7 @@ export function createPrivateHistoryTopics(deps: {
       const { username } = await initialize();
       await deps.bot.api.editForumTopic(binding.chatId, binding.threadId, { name: topicTitle(active.info, activeSessionLabel(active.service)) }).catch(() => {});
       await sendSnapshot(binding);
-      const history = buildHistoryPages(active.manager.getBranch());
+      const history = buildHistoryPages(active.manager.getBranch(), deps.showThinking?.({ chatId: binding.chatId }) ?? false);
       const target = getTelegramTarget(ctx)!;
       await ctx.api.sendMessage(binding.chatId, `会话: ${escapeHTML(activeSessionLabel(active.service))}\n\n${history.pages.at(-1)}`, {
         parse_mode: "HTML", ...(target.messageThreadId === undefined ? {} : { message_thread_id: target.messageThreadId }),

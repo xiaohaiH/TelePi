@@ -14,6 +14,7 @@ export const TELEPI_BOT_COMMANDS_ZH = [
   { command: "context", description: "查看上下文使用量和会话统计" },
   { command: "model", description: "切换 AI 模型" },
   { command: "thinking", description: "调整思考级别" },
+  { command: "showthinking", description: "显示或隐藏思考内容, 默认开启" },
   { command: "tree", description: "查看和浏览会话树" },
   { command: "branch", description: "跳转到指定会话树节点, 可附节点 ID" },
   { command: "label", description: "为会话树节点设置标签" },
@@ -26,7 +27,7 @@ export const TELEPI_BOT_COMMANDS_ZH = [
 
 /** 原生命令菜单按使用频率和用途排列, 不改变 SDK 目录或命令处理逻辑 */
 export const TELEGRAM_COMMAND_ORDER = [
-  "sessions", "new", "abort", "retry", "history", "model", "thinking", "commands",
+  "sessions", "new", "abort", "retry", "history", "model", "thinking", "showthinking", "commands",
   "session", "name", "resume", "sync", "copy", "handback",
   "queue", "removequeue", "clearqueue", "cancelattachments",
   "context", "compact", "tree", "branch", "fork", "clone", "label",

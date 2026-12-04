@@ -15,7 +15,7 @@ import { isNotificationSessionKey, sessionNotificationKey } from "./task-notific
 type Item = Awaited<ReturnType<PiSessionService["listAllSessions"]>>[number];
 interface Window { chatId: number; threadId: number; identity: string; previewMessageId?: number }
 interface Browser { chatId: number; threadId: number }
-interface Snapshot { window: Window; pages: string[]; label: string; created: number; leaf: string | null; messageId?: number }
+interface Snapshot { showThinking: boolean; window: Window; pages: string[]; label: string; created: number; leaf: string | null; messageId?: number }
 const positive = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0;
 const targetOf = (window: Browser): PiSessionContext => ({ chatId: window.chatId, messageThreadId: window.threadId });
 
@@ -57,6 +57,7 @@ function missingTopic(error: unknown) {
 /** 列表窗口只负责选择, 每个聊天窗口独占会话, 切换列表不改变其他窗口的回复目标 */
 export function createSessionWindows(deps: {
   bot: Bot<Context>; enabled: boolean; stateDir?: string;
+  showThinking?: (target: PiSessionContext) => boolean;
   getExistingSession(target: PiSessionContext): PiSessionService | undefined;
   getOrCreateSession(target: PiSessionContext): Promise<PiSessionService>;
   activate(target: PiSessionContext, item: Item): Promise<PiSessionService>;
@@ -188,19 +189,20 @@ export function createSessionWindows(deps: {
     keyboard.text(`${page + 1}/${snapshot.pages.length}`, action(page));
     if (page + 1 < snapshot.pages.length) keyboard.text("下一页 ▶️", action(page + 1));
     keyboard.row().text("首页", action(0)).text("末页", action(snapshot.pages.length - 1)).row().text("🔄 刷新会话", "sw_refresh");
-    return { text: `会话: ${escapeHTML(snapshot.label)}\n聊天记录 (${page + 1}/${snapshot.pages.length})\n\n${snapshot.pages[page]}\n\n直接在此回复即可继续本会话. /history 页码 跳页. 仅显示当前分支的用户/助手记录, 不含思考和工具结果, 时间为 UTC`, keyboard };
+    return { text: `会话: ${escapeHTML(snapshot.label)}\n聊天记录 (${page + 1}/${snapshot.pages.length})\n\n${snapshot.pages[page]}\n\n直接在此回复即可继续本会话. /history 页码 跳页. 仅显示当前分支的用户/助手记录, ${snapshot.showThinking ? "包含模型思考, 不含工具结果" : "不含思考和工具结果"}, 时间为 UTC`, keyboard };
   }
   async function show(window: Window, argument = "", visibleMessageId?: number) {
     if (argument && !/^[1-9][0-9]{0,3}$/.test(argument)) throw new Error("用法: /history 或 /history 页码");
     const service = await ensure(window);
     const manager = service.getSession().sessionManager;
-    const history = buildRoleHistoryPages(manager.getBranch());
+    const showThinking = deps.showThinking?.(targetOf(window)) ?? false;
+    const history = buildRoleHistoryPages(manager.getBranch(), showThinking);
     const page = argument ? Number(argument) - 1 : history.pages.length - 1;
     if (page < 0 || page >= history.pages.length) throw new Error("页码超出范围");
     for (const [key, snapshot] of snapshots) if (Date.now() - snapshot.created >= ttl) snapshots.delete(key);
     while (snapshots.size >= 20) snapshots.delete(snapshots.keys().next().value!);
     const nonce = randomBytes(8).toString("hex");
-    const snapshot: Snapshot = { window, pages: history.pages, label: activeSessionLabel(service), created: Date.now(), leaf: manager.getLeafId() };
+    const snapshot: Snapshot = { showThinking, window, pages: history.pages, label: activeSessionLabel(service), created: Date.now(), leaf: manager.getLeafId() };
     const display = view(snapshot, nonce, page);
     // 只有用户实际点击的消息可以原位更新, 持久化旧预览不能证明用户当前看得到它
     let displayedMessageId = visibleMessageId;
@@ -268,7 +270,7 @@ export function createSessionWindows(deps: {
         const page = match ? Number(match[2]) : -1;
         const manager = service.getSession().sessionManager;
         if (!snapshot || snapshot.window !== window || snapshot.messageId !== ctx.callbackQuery?.message?.message_id || Date.now() - snapshot.created >= ttl
-            || page < 0 || page >= snapshot.pages.length || (manager.getLeafId() !== snapshot.leaf && (!snapshot.leaf || !manager.getBranch().some(entry => entry.id === snapshot.leaf)))) {
+            || snapshot.showThinking !== (deps.showThinking?.(targetOf(window)) ?? false) || page < 0 || page >= snapshot.pages.length || (manager.getLeafId() !== snapshot.leaf && (!snapshot.leaf || !manager.getBranch().some(entry => entry.id === snapshot.leaf)))) {
           await ctx.answerCallbackQuery({ text: "记录按钮已过期或分支变化, 请 /history" }).catch(() => {}); return;
         }
         await ctx.answerCallbackQuery().catch(() => {});

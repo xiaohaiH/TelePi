@@ -1,3 +1,4 @@
+import { createThinkingStream } from "./thinking-stream.js";
 import { sendTaskCompletion } from "./task-completion.js";
 import { Api as TelegramFileApi } from "grammy";
 import { createDocumentSender } from "./outbound-document.js";
@@ -47,6 +48,7 @@ interface CreatePromptHandlerOptions {
 	editDebounceMs: number;
 	typingIntervalMs: number;
 	sendCompletion?: typeof sendTaskCompletion;
+	showThinking?: (target: PiSessionContext) => boolean;
 	canReplaceSession?: (target: PiSessionContext) => boolean;
 	onSessionReplaced?: (target: PiSessionContext) => void;
 	isBusy: (target: PiSessionContext) => boolean;
@@ -115,6 +117,7 @@ async function runPromptFlow(
 		void refreshChatScopedCommands(target, piSession);
 	}
 
+	const thinking = createThinkingStream(bot, target, deps.showThinking?.(target) ?? true, editDebounceMs);
 	const abortKeyboard = new InlineKeyboard().text("⏹ 中止", "pi_abort");
 	const toolStates = new Map<string, ToolState>();
 	const toolCounts = new Map<string, number>();
@@ -183,6 +186,7 @@ async function runPromptFlow(
 		}
 
 		responseMessagePromise = (async () => {
+			await thinking.ensure();
 			stopTyping();
 			const preview = renderPreview();
 			const message = await sendTextMessage(bot.api, target, preview.text, {
@@ -286,6 +290,7 @@ async function runPromptFlow(
 			return;
 		}
 
+		await thinking.ensure();
 		const [firstChunk, ...remainingChunks] = chunks;
 		if (responseMessageId) {
 			await safeEditMessage(bot, target, responseMessageId, firstChunk.text, {
@@ -326,6 +331,8 @@ async function runPromptFlow(
 		}
 
 		await activeResponseEdit?.catch(() => {});
+		// 收尾先确认占位, 正文送达后再删除空思考消息
+		await thinking.ensure();
 		const finalText = buildFinalResponseText(accumulatedText);
 		if (!finalText) {
 			const html = "<b>✅ Done</b>";
@@ -425,6 +432,7 @@ async function runPromptFlow(
 	const unsubscribe = piSession.subscribe({
 		onSendDocument: (file, signal) => createDocumentSender(
 			new TelegramFileApi(bot.token, { timeoutSeconds: 60 }), target)(file, signal),
+		onThinkingDelta: delta => thinking.append(delta),
 		onTextDelta: (delta) => {
 			accumulatedText += delta;
 			if (!responseMessageId) {
@@ -625,6 +633,7 @@ async function runPromptFlow(
 		clearFlushTimer();
 		await finalizationPromise?.catch(() => {});
 		await activeResponseEdit?.catch(() => {});
+		await thinking.finish().catch(() => { console.warn("思考消息收尾失败"); });
 		await removeAbortKeyboard();
 		unsubscribe();
 	}

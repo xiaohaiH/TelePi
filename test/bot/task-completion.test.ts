@@ -101,7 +101,7 @@ describe("任务完成通知", () => {
       };
       const handle = createPromptHandler({
         bot: { api, token: "1:fake", botInfo: { username: "test_bot" } } as any,
-        toolVerbosity: "none", editDebounceMs: 10, typingIntervalMs: 10000,
+        toolVerbosity: "none", editDebounceMs: 10, typingIntervalMs: 10000, showThinking: () => false,
         isBusy: () => false, ensureActiveSession: async () => service as any,
         taskRunner: { tryStartPrompt: (_target: any, _text: string, run: () => Promise<void>) => { flow = run(); return "started"; } } as any,
         syncChatScopedCommands: async () => {}, refreshChatScopedCommands: async () => {}, extensionDialogs: {} as any, sendBusyReply: async () => {},

@@ -1,5 +1,6 @@
 import { renderCopyableQueuePages } from "./bot/queue-copy.js";
 import { createRestartController, type RestartController } from "./bot/restart.js";
+import { createThinkingControls } from "./bot/thinking-controls.js";
 import { createTaskNotificationControls } from "./bot/task-notification-controls.js";
 import { isAutomaticTelegramUpdate } from "./bot/authorization-events.js";
 import { shareConversationQueue, shareConversationState } from "./bot/conversation-queue.js";
@@ -539,10 +540,11 @@ export function createBot(
 	});
 
 	// telepi-windows-task-notifications-v2: 白名单之后注册通知开关, 不进入模型或任务队列
+	const thinkingControls = createThinkingControls(bot);
 	const taskNotificationControls = createTaskNotificationControls(bot, undefined, target => getExistingSession(target)?.getInfo().sessionId, (ctx, target) => sessionWindows.showNotification(ctx, target.threadId, target.sessionKey, target.refresh));
 	// telepi-windows-session-windows-v1: 列表与各聊天分离, 聊天窗口独占自己的会话
 	const sessionWindows = createSessionWindows({
-		bot, enabled: process.env.TELEPI_HISTORY_TOPICS === "1",
+		bot, enabled: process.env.TELEPI_HISTORY_TOPICS === "1", showThinking: thinkingControls.enabled,
 		getExistingSession: target => sessionRegistry.get(target),
 		getOrCreateSession: target => sessionRegistry.getOrCreate(target),
 		isBusy,
@@ -570,7 +572,7 @@ export function createBot(
 
 	// telepi-windows-private-history-v1: 授权后拦截只读话题, 不让输入进入模型/附件队列
 	const privateHistoryTopics = createPrivateHistoryTopics({
-		bot, getExistingSession, enabled: process.env.TELEPI_HISTORY_TOPICS === "1",
+		bot, getExistingSession, enabled: process.env.TELEPI_HISTORY_TOPICS === "1", showThinking: thinkingControls.enabled,
 	});
 	const stopBeforePrivateHistory = bot.stop.bind(bot);
 	bot.stop = async () => {
@@ -611,6 +613,7 @@ export function createBot(
 		extensionDialogs,
 		sendBusyReply,
 		sendCompletion: taskNotificationControls.send,
+		showThinking: thinkingControls.enabled,
 		canReplaceSession: target => !isFixedWindow(target, bot.botInfo?.id ?? 0),
 		onSessionReplaced: target => { clearContextPickers(getContextKey(target)); clearContextPromptMemory(target); },
 	});
@@ -912,6 +915,9 @@ export function createBot(
 				return;
 			case "history":
 				await sessionHistory.show(ctx, target);
+				return;
+			case "showthinking":
+				await thinkingControls.show(ctx, target);
 				return;
 			case "notifications":
 				await taskNotificationControls.showPanel(target.chatId, getExistingSession(target)?.getInfo().sessionId);
@@ -1627,7 +1633,7 @@ export function createBot(
 	});
 
 	// telepi-windows-session-history-v1: 当前会话只读分页历史, 不调用模型
-	const sessionHistory = createSessionHistory({ bot, getExistingSession, getContextKey });
+	const sessionHistory = createSessionHistory({ bot, getExistingSession, getContextKey, showThinking: thinkingControls.enabled });
 	const stopBeforeSessionHistory = bot.stop.bind(bot);
 	bot.stop = async () => {
 		sessionHistory.close();

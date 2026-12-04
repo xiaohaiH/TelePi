@@ -60,6 +60,7 @@ const TELEPI_SELF_MANAGEMENT_ERROR = `Blocked TelePi self-management command. la
 
 export interface PiSessionCallbacks {
 	onTextDelta: (delta: string) => void;
+	onThinkingDelta?: (delta: string) => void;
 	onToolStart: (toolName: string, toolCallId: string) => void;
 	onToolUpdate: (toolCallId: string, partialResult: string) => void;
 	onToolEnd: (toolCallId: string, isError: boolean) => void;
@@ -645,6 +646,8 @@ export function subscribeToSession(
 			case "message_update":
 				if (event.assistantMessageEvent.type === "text_delta") {
 					callbacks.onTextDelta(event.assistantMessageEvent.delta);
+				} else if (event.assistantMessageEvent.type === "thinking_delta") {
+					callbacks.onThinkingDelta?.(event.assistantMessageEvent.delta);
 				}
 				break;
 			case "tool_execution_start":

@@ -18,8 +18,8 @@ function timeLabel(value: unknown): string {
   return Number.isFinite(date.getTime()) ? date.toISOString() : "时间未知";
 }
 
-/** 只读取当前分支用户/助手的文字, 不读取图片数据、思考、工具结果或系统指令 */
-export function buildHistoryPages(entries: readonly unknown[]): HistoryPages {
+/** 只读取当前分支用户/助手文字, 按开关包含模型返回的思考, 不读取工具结果或系统指令 */
+export function buildHistoryPages(entries: readonly unknown[], showThinking = false): HistoryPages {
   const rows: string[] = [];
   let remaining = MAX_TEXT;
   let truncated = false;
@@ -47,6 +47,7 @@ export function buildHistoryPages(entries: readonly unknown[]): HistoryPages {
         const block = content[blockIndex];
         if (!record(block)) continue;
         if (block.type === "text" && typeof block.text === "string") take(block.text);
+        else if (showThinking && message.role === "assistant" && block.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) take(`💭 思考\n${block.thinking}`);
         else if (message.role === "user" && block.type === "image") take("[图片已省略]");
       }
     }

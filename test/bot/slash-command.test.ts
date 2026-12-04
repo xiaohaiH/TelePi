@@ -349,7 +349,7 @@ describe("bot slash-command helpers", () => {
 			{ name: "a_custom", description: "扩展乙", source: "extension" },
 		] as SlashCommandInfo[]);
 		expect(commands.map(item => item.command)).toEqual([
-			"sessions", "new", "abort", "retry", "history", "model", "thinking", "commands",
+			"sessions", "new", "abort", "retry", "history", "model", "thinking", "showthinking", "commands",
 			"session", "name", "resume", "sync", "copy", "handback",
 			"queue", "removequeue", "clearqueue", "cancelattachments",
 			"context", "compact", "tree", "branch", "fork", "clone", "label",

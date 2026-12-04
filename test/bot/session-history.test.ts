@@ -45,7 +45,7 @@ describe("只读历史文字投影", () => {
   });
 });
 
-function setup() {
+function setup(showThinking?: () => boolean) {
   let nextId = 0;
   const api = { sendMessage: vi.fn().mockImplementation(async () => ({ message_id: ++nextId })), editMessageText: vi.fn().mockResolvedValue(true) };
   const commands = new Map<string, any>(); const callbacks: Array<{ pattern: RegExp; handler: any }> = [];
@@ -55,7 +55,7 @@ function setup() {
   const manager = { getLeafId: () => leaf, getBranch: vi.fn().mockReturnValue([entry("user", "<b>历史原文</b>"), entry("assistant", [{ type: "text", text: "🙂".repeat(4000) }])]) };
   const service = { hasActiveSession: vi.fn().mockReturnValue(true), getInfo: () => info, getSession: () => ({ sessionManager: manager }), prompt: vi.fn(), switchSession: vi.fn() };
   const getExistingSession = vi.fn().mockReturnValue(service);
-  const history = createSessionHistory({ bot: bot as any, getExistingSession, getContextKey: target => `${target.chatId}:${target.messageThreadId ?? 0}` });
+  const history = createSessionHistory({ bot: bot as any, getExistingSession, getContextKey: target => `${target.chatId}:${target.messageThreadId ?? 0}`, showThinking });
   const context = (chatId = 1, thread?: number) => ({ chat: { id: chatId }, api, match: "", message: { message_thread_id: thread }, answerCallbackQuery: vi.fn().mockResolvedValue(true) } as any);
   const callback = async (data: string, messageId = 1, chatId = 1, thread?: number) => {
     const route = callbacks.find(item => item.pattern.test(data))!;
@@ -68,6 +68,23 @@ function setup() {
 }
 
 describe("历史入口、分页与作用域保护", () => {
+  it("思考开关控制新快照并使旧分页按钮失效", async () => {
+    let enabled = true;
+    const s = setup(() => enabled);
+    s.manager.getBranch.mockReturnValue([entry("assistant", [
+      { type: "thinking", thinking: "模型返回的思考" }, { type: "text", text: "正文" },
+    ])]);
+    await s.history.show(s.context(), { chatId: 1 });
+    expect(s.api.sendMessage.mock.calls[0][1]).toContain("模型返回的思考");
+    const oldAction = s.action();
+    enabled = false;
+    await s.callback(oldAction);
+    expect(s.api.editMessageText).not.toHaveBeenCalled();
+    await s.history.show(s.context(), { chatId: 1 });
+    expect(s.api.sendMessage.mock.calls[1][1]).not.toContain("模型返回的思考");
+    expect(s.api.sendMessage.mock.calls[1][1]).toContain("正文");
+    s.history.close();
+  });
   it("默认打开最新页, 纯文本显示, 不调用模型或切换会话", async () => {
     const s = setup(); await s.commands.get("history")(s.context());
     expect(s.api.sendMessage).toHaveBeenCalledTimes(1);

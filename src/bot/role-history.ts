@@ -3,7 +3,7 @@ import { buildHistoryPages, type HistoryPages } from "./history-renderer.js";
 const escape = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** 只从结构化角色生成标签, 不把正文中的角色文字当成协议, 每页 HTML 标签独立闭合 */
-export function buildRoleHistoryPages(entries: readonly unknown[]): HistoryPages {
+export function buildRoleHistoryPages(entries: readonly unknown[], showThinking = false): HistoryPages {
   const rows: Array<{ user: boolean; body: string; time: string }> = [];
   let remaining = 300000;
   let truncated = false;
@@ -12,7 +12,7 @@ export function buildRoleHistoryPages(entries: readonly unknown[]): HistoryPages
     const role = entry?.type === "message" ? entry.message?.role : undefined;
     if (role !== "user" && role !== "assistant") continue;
     if (rows.length >= 1000 || remaining <= 0) { truncated = true; break; }
-    const one = buildHistoryPages([entry]);
+    const one = buildHistoryPages([entry], showThinking);
     if (!one.shownMessages) continue;
     const plain = one.pages.join("");
     const newline = plain.indexOf("\n");

@@ -146,6 +146,22 @@ python -B -X utf8 scripts/windows/launcher.py pm2-shell --data-dir "D:\TelePiDat
 
 已有实例首次启用此功能, 请在本机选 **3 编译TelePi并启动/重启**, 以加载命令并更新 PM2 托管标记; 仅 `/reload` 不会更新机器人自身代码. 后续 `/restart` 只重启, 不安装依赖、不编译或拉取更新
 
+## 思考内容显示
+
+- `/showthinking` 查看当前状态, 下方按状态显示切换按钮: 开启时显示 `关闭思考显示`, 关闭时显示 `开启思考显示`; 点击后保存设置并更新原消息, 不调用模型
+- 也可用 `/showthinking true` 开启, `/showthinking false` 关闭, 默认 `true`
+- 开关按 Telegram 聊天保存, 同一聊天的所有话题共用, 重启后保留; 运行中的任务沿用开始时的设置
+- 开启时先发送 `💭 思考中…` 占位, 再发送正文, 后续分别编辑同一条思考消息和正文消息, 交错事件不拆散正文
+- 仅展示模型接口实际返回的思考文本, 不生成或补写思考; 没有思考时任务结束后删除占位
+- 思考实时预览限制为前 3400 个文字单位, 超长时显示省略提示, 完整内容可在开启状态下用 `/history` 分页查看
+- `/history` 和会话窗口历史预览按打开时的开关生成快照; 改变开关后旧分页按钮失效, 请重新 `/history`, 已发出的历史消息不会自动删除
+- `/thinking` 仍只调整模型思考级别; `edit README.md`、`$ python ...` 是工具执行信息, 不属于思考内容
+- 设置文件读取异常时不展示思考; 思考内容可能含敏感信息, 请仅在可信聊天开启
+
+按钮交互验证: `npm run build` 通过, `npm test -- --maxWorkers=2` 834 项通过、3 项跳过, Windows unittest 114 项通过. 未进行 Telegram 手机端验证, 未重启运行中的机器人
+
+思考流式首轮验证: `npm run build` 通过, `npm test` 833 项通过、3 项跳过, Windows unittest 114 项通过. 覆盖率首轮触发已有 prompt-inbox 的 25ms 等待断言失败, 使用 `npm run test:coverage -- --maxWorkers=2` 重跑通过, 行覆盖率 88.61%. 未进行 Telegram 手机端或真实模型接口验证, 未重启运行中的机器人
+
 ## 完成通知
 
 Telegram `/notifications` 控制全局默认和会话级通知. 正常完成且最终正文送达后, TelePi 向主聊天发送提醒; 中断、模型错误或正文未送达时不报完成
@@ -166,6 +182,7 @@ Windows 需已登录的交互桌面, Linux 需 `notify-send` 和桌面会话, ma
 | `session-windows-<botId>.json` | 会话窗口绑定和预览记录 |
 | `private-history-topics-<botId>.json` | 已有历史窗口绑定, 不要随意删除 |
 | `task-notifications.json` | 通知偏好 |
+| `show-thinking.json` | 按聊天保存的思考显示偏好 |
 | `ecosystem.config.cjs`、`pm2-state/` | PM2 启动配置与状态 |
 | `logs/`、实例锁 | 日志与防重复启动状态 |
 | `.tg/restart-request.json` | 远程重启回执目标, 与仓库下的 `.tg` 工作目录不同 |
