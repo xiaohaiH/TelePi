@@ -1,5 +1,10 @@
 # Repository Guidelines
 
+## 通用开发规范
+
+- 所有代码注释和文档字符串必须使用中文, 代码标识符、接口名及必要的技术名称保持原样
+- 开发中编写的注释、文档和提交说明使用英文符号, 顿号(、)例外; 末尾不加句号
+
 ## Project Structure & Module Organization
 `src/` contains the runtime code. The main entrypoints remain `src/index.ts`, `src/cli.ts`, and `src/bot.ts`, while larger subsystems now live in focused subdirectories: `src/bot/` holds Telegram transport/rendering/state/prompt helpers plus grouped command handlers under `src/bot/commands/`, and `src/install/` holds installed-mode config, extension, launchd, and shared install helpers. Core session/model/voice logic still lives in top-level modules such as `src/pi-session.ts`, `src/model-scope.ts`, `src/tree.ts`, and `src/voice.ts`. `test/` mirrors that structure: top-level integration suites such as `test/bot.test.ts`, `test/install.test.ts`, and `test/pi-session.test.ts` are backed by focused unit suites under `test/bot/`. Integration assets live beside the app: `extensions/telepi-handoff.ts` for Pi CLI hand-off, `launchd/com.telepi.plist` for macOS service setup, and `Dockerfile` plus `docker-compose.yml` for containerized runs.
 
