@@ -20,8 +20,41 @@ REPO = Path(__file__).resolve().parents[2]
 DEFAULT_DATA = Path.home() / ".config" / "telepi"
 APP = "telepi"
 PM2_VERSION = "7.1.2"
-ENV_KEYS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "TELEPI_WORKSPACE", "PI_MODEL", "PI_SESSION_PATH", "TELEPI_COMPAT_SDK_ENTRY", "TELEPI_HISTORY_TOPICS")
-ACTIONS = ("menu", "configure", "build", "check", "login", "extensions", "start", "topics-check", "topics-enable", "topics-managed", "pm2-start", "pm2-restart", "pm2-stop", "pm2-status", "pm2-logs", "pm2-kill")
+ENV_KEYS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "TELEPI_WORKSPACE", "PI_MODEL", "PI_SESSION_PATH", "TELEPI_COMPAT_SDK_ENTRY", "TELEPI_HISTORY_TOPICS", "TELEPI_PM2_MANAGED")
+ACTIONS = ("menu", "setup", "pm2-menu", "pm2-shell", "pm2-update", "configure", "build", "check", "login", "extensions", "start", "topics-check", "topics-enable", "topics-managed", "pm2-start", "pm2-restart", "pm2-stop", "pm2-status", "pm2-logs", "pm2-kill")
+
+
+ANSI_ENABLED = os.name != "nt"
+COLORS = {"green": "92", "red": "91", "cyan": "96", "yellow": "93", "blue": "94", "gray": "90"}
+SEPARATOR = "-" * 60
+
+
+def configure_colors():
+    """仅为当前交互终端启用 ANSI, 重定向和 NO_COLOR 环境保持纯文本"""
+    global ANSI_ENABLED
+    if not sys.stdout.isatty() or "NO_COLOR" in os.environ or os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetStdHandle.argtypes = [wintypes.DWORD]
+    kernel.GetStdHandle.restype = wintypes.HANDLE
+    kernel.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    handle = kernel.GetStdHandle(-11 & 0xFFFFFFFF)
+    mode = wintypes.DWORD()
+    ANSI_ENABLED = bool(kernel.GetConsoleMode(handle, ctypes.byref(mode)) and kernel.SetConsoleMode(handle, mode.value | 4))
+
+
+def colored(text, color):
+    if ANSI_ENABLED and sys.stdout.isatty() and "NO_COLOR" not in os.environ:
+        return f"\033[{COLORS[color]}m{text}\033[0m"
+    return text
+
+
+def show_options(options):
+    for text in options:
+        print(colored(text, "cyan"))
 
 
 def run(arguments, **kwargs):
@@ -29,8 +62,10 @@ def run(arguments, **kwargs):
     return subprocess.run([str(item) for item in arguments], check=True, **kwargs)
 
 
-def confirm(text):
-    return input(f"{text} [y/N]: ").strip().lower() == "y"
+def confirm(text, default=True):
+    hint = "Y/n" if default else "y/N"
+    answer = input(f"{text} [{hint}]: ").strip().lower()
+    return default if not answer else answer == "y"
 
 
 def node_runtime():
@@ -178,7 +213,7 @@ def configure(data):
     if model and model != "-" and ("/" not in model or any(char.isspace() or char in "\"'\\" for char in model)):
         raise ValueError("模型须为不含空白、引号或反斜线的 provider/id")
     print("白名单用户可操作本机编码工具, 工作目录不是文件系统沙箱")
-    if not confirm("保存本机配置?"):
+    if not confirm("保存本机配置?", default=True):
         print("已取消, 未保存 Token")
         return False
     updates = {"TELEGRAM_BOT_TOKEN": token, "TELEGRAM_ALLOWED_USER_IDS": ids,
@@ -262,7 +297,7 @@ def prepare(data, node):
     except (OSError, ValueError):
         stamp = {}
     compiler = REPO / "node_modules/typescript/bin/tsc"
-    if stamp.get("dependencies") != deps_hash or not compiler.is_file():
+    if stamp.get("dependencies") != deps_hash or not compiler.is_file() or not pm2_available():
         require_stopped(data, node)
         print("按 package-lock.json 安装依赖, 不执行依赖安装脚本")
         run([node, npm_cli(node), "ci", "--ignore-scripts", "--no-fund"], cwd=REPO)
@@ -305,12 +340,18 @@ def login(data, node):
 def install_extensions(data, node):
     prepare(data, node)
     print("将为当前用户安装 Figma 和 Chrome 扩展, 扩展可执行本机代码并修改共享 Pi 扩展声明")
-    if not confirm("安装扩展? 浏览器和 Figma 授权仍需单独完成"):
+    if not confirm("安装 Figma 和 Chrome 扩展? 安装后将显示本机授权步骤"):
         return
     cli = REPO / "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"
     for package in ("npm:pi-mono-figma@0.2.2", "npm:pi-chrome@0.15.57"):
         run([node, cli, "install", package], cwd=Path.home(), env=child_env(data))
-    print("扩展已安装, 此操作不代表已授权或已在运行进程中加载")
+    print("扩展已安装; 在需要使用的 Pi 或 Telegram 会话执行 /reload 加载, 无需重启整个 TelePi")
+    print("本机授权步骤 (主菜单 5 可打开 Pi):")
+    print("Figma: 已配置则无需重复授权. 否则在 Figma Settings > Security > Personal access tokens 创建只读文件 Token, 在本机 Pi 执行 /figma-auth 安全输入, 不要发到 Telegram")
+    print("Figma Token 默认保存在 ~/.pi/agent/auth.json 的 figma.token, 同一系统用户共享; 当前扩展不会自动跟随 PI_CODING_AGENT_DIR")
+    print("Chrome: 在本机 Pi 执行 /chrome onboard, 复制显示的配套扩展目录; Chrome 打开 chrome://extensions, 开启开发者模式, 选择加载已解压的扩展并选中该目录")
+    print("然后执行 /chrome authorize 授权当前会话, /chrome doctor 检查连接; 完成后可用 /chrome revoke 撤销")
+    print("Chrome 默认授权 15 分钟且按会话生效, 本机 Pi 的授权不等于所有 Telegram 会话已授权. 完整步骤见 docs/windows.md")
 
 
 def telegram_call(token, method, arguments):
@@ -386,14 +427,24 @@ def topics(data, node, action):
         print("会话窗口和机器人统一管理已确认. 本地开关需重启生效, 云端修改可能即时影响客户端")
 
 
-def pm2_cli():
+def pm2_available():
+    """构建缓存不能替代对管理工具实际文件的检查"""
     package = REPO / "node_modules/pm2/package.json"
-    if not package.is_file() or json.loads(package.read_text(encoding="utf-8")).get("version") != PM2_VERSION:
-        raise RuntimeError("缺少锁定版本的本地 PM2, 请先从菜单构建环境")
-    return package.parent / "bin/pm2"
+    try:
+        return json.loads(package.read_text(encoding="utf-8")).get("version") == PM2_VERSION and (package.parent / "bin/pm2").is_file()
+    except (OSError, ValueError):
+        return False
 
 
-def run_pm2(data, node, arguments, **kwargs):
+def pm2_cli():
+    cli = REPO / "node_modules/pm2/bin/pm2"
+    if not cli.is_file():
+        raise RuntimeError("当前目录无法调用 PM2. 请打开 telepi-pm2.bat, 选择 6 修复依赖/构建. 若服务仍在运行, 请先用原启动目录的入口停止, 不要删除锁或使用全局 PM2")
+    return cli
+
+
+def prepare_pm2_environment(data, node):
+    """只验证客户端和守护入口的隔离环境, 不启动守护进程"""
     if not (REPO / "scripts/windows/pm2-isolation.cjs").is_file():
         raise RuntimeError("缺少 PM2 通信隔离入口, 拒绝连接任何守护进程")
     cli = pm2_cli()
@@ -418,7 +469,29 @@ def run_pm2(data, node, arguments, **kwargs):
                 raise ValueError("不是独立套接字")
         except (ValueError, TypeError, KeyError):
             raise RuntimeError("PM2 通信隔离预检失败, 拒绝操作守护进程") from None
+    return cli, env
+
+
+def run_pm2(data, node, arguments, **kwargs):
+    cli, env = prepare_pm2_environment(data, node)
     return run([node, cli, *arguments], cwd=REPO, env=env, **kwargs)
+
+
+def pm2_shell(data, node):
+    """打开当前数据目录的 PM2 命令行, 不加载凭据或隐式执行管理操作"""
+    local_bin = REPO / "node_modules/.bin"
+    if not (local_bin / "pm2.cmd").is_file():
+        raise RuntimeError("缺少本地 pm2.cmd, 请先通过 telepi-pm2.bat 的 6 修复依赖/构建, 不使用全局 PM2")
+    _, env = prepare_pm2_environment(data, node)
+    env["PATH"] = os.pathsep.join((str(local_bin), str(node.parent), env.get("PATH", "")))
+    env["PROMPT"] = "[TelePi PM2] $P$G "
+    print(SEPARATOR)
+    print(f"TelePi PM2 命令行\n源码: {REPO}\n运行数据: {data}")
+    print("本窗口已配置本地 PM2 和独立通信端点, 不自动启动或停止服务, 不加载 config.env 中的凭据")
+    print("可直接运行任意命令, 例如 pm2 ls、pm2 logs telepi、pm2 restart telepi. 修改类命令会立即影响服务")
+    print("请勿改写 PM2_HOME、NODE_OPTIONS 或切换到其他 PM2 版本, 输入 exit 退出")
+    print(SEPARATOR, flush=True)
+    run([env.get("COMSPEC", "cmd.exe"), "/D", "/K"], cwd=REPO, env=env)
 
 
 def pm2_config(data, node):
@@ -428,7 +501,7 @@ def pm2_config(data, node):
         "watch": False, "restart_delay": 5000, "min_uptime": "30s", "max_restarts": 5,
         "kill_timeout": 10000, "time": True, "merge_logs": True,
         "out_file": str(data / "logs/telepi.out.log"), "error_file": str(data / "logs/telepi.err.log"),
-        "env": {"TELEPI_DATA_DIR": str(data), "TELEPI_CONFIG": str(data / "config.env")}}]}
+        "env": {"TELEPI_DATA_DIR": str(data), "TELEPI_CONFIG": str(data / "config.env"), "TELEPI_PM2_MANAGED": "1"}}]}
     file = data / "ecosystem.config.cjs"
     file.write_text("// 自动生成的本机运行配置, 不包含 Token\nmodule.exports = " + json.dumps(value, indent=2) + ";\n", encoding="utf-8")
     return file
@@ -450,27 +523,61 @@ def start(data, node, background=False):
         run([node, REPO / "scripts/windows/runtime.mjs"], cwd=REPO, env=child_env(data))
 
 
+def pm2_app_status(data, node):
+    """只提取目标应用状态, 不打印可能包含凭据的进程环境"""
+    result = run_pm2(data, node, ["jlist", "--silent"], capture_output=True)
+    try:
+        apps = json.loads(result.stdout)
+        if not isinstance(apps, list):
+            raise ValueError("无效进程列表")
+        matches = [app for app in apps if app.get("name") == APP]
+        if not matches:
+            return None
+        if len(matches) != 1:
+            raise ValueError("同名应用不唯一")
+        status = matches[0]["pm2_env"]["status"]
+        if status not in ("online", "stopping", "stopped", "launching", "errored", "waiting restart", "one-launch-status"):
+            raise ValueError("未知进程状态")
+        return status
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise RuntimeError("无法确认 TelePi 的 PM2 状态, 未启动或停止机器人, 请先查看状态和日志") from None
+
+
 def manage_pm2(data, node, action):
-    if action == "pm2-start":
-        start(data, node, background=True)
-    elif action == "pm2-restart":
-        if not confirm("会中断任务并丢失等待队列, 确认已空闲并重启此安装的机器人?"):
-            return
-        run_pm2(data, node, ["stop", APP])
-        prepare(data, node)
-        validate_start(data, background=True)
-        run_pm2(data, node, ["startOrRestart", pm2_config(data, node), "--only", APP, "--update-env"])
-        print("重启请求已接受, 请核对本轮就绪日志")
+    if action in ("pm2-start", "pm2-restart", "pm2-update"):
+        if not (REPO / "node_modules").is_dir():
+            print("尚未安装依赖, 将按锁文件安装并构建当前源码")
+            print("将运行第三方代码, 要求机器人已停止")
+            require_stopped(data, node)
+            prepare(data, node)
+        status = pm2_app_status(data, node)
+        active = status not in (None, "stopped", "errored")
+        operation = "重启" if active else "启动"
+        print(f"当前状态: {status or '未创建'}, 将{operation}机器人")
+        if action == "pm2-update":
+            print("将按需安装锁定依赖并重编译当前源码后启动/重启, 不拉取更新; 运行中的任务会中断, 等待队列会丢失")
+        elif active:
+            print("正在重启, 运行中的任务会中断, 等待队列会丢失")
+        else:
+            print("正在启动, 请勿在其他入口同时使用同一 Bot Token")
+        if active and action != "pm2-update":
+            run_pm2(data, node, ["restart", APP])
+        else:
+            if status is not None:
+                run_pm2(data, node, ["stop", APP])
+            require_stopped(data, node)
+            if action == "pm2-update" or not (REPO / "dist/index.js").is_file():
+                prepare(data, node)
+            validate_start(data, background=True)
+            run_pm2(data, node, ["startOrRestart", pm2_config(data, node), "--only", APP, "--update-env"])
+        print(f"{operation}请求已接受, 请核对本轮就绪日志和 Telegram 实际回复")
     elif action == "pm2-status":
         run_pm2(data, node, ["list"])
     elif action == "pm2-logs":
         print("Ctrl+C 只退出日志查看, 不停止后台机器人")
         run_pm2(data, node, ["logs", APP, "--lines", "100"])
-    elif action == "pm2-stop":
-        if confirm("停止此数据目录的机器人? 未完成任务和等待队列会中断"):
-            run_pm2(data, node, ["stop", APP])
-    elif action == "pm2-kill":
-        if confirm("停止此数据目录的机器人和专属 PM2 守护进程? 不影响其他 PM2_HOME"):
+    elif action in ("pm2-stop", "pm2-kill"):
+        if confirm("停止服务? 将退出此数据目录的 TelePi 和 PM2 管理进程, 中断未完成任务并丢失等待队列, 不影响其他数据目录", default=True):
             run_pm2(data, node, ["kill"])
 
 
@@ -487,11 +594,14 @@ def check(data, node):
 def choose_start(data, node):
     choice = input("启动方式: 1 前台, 2 PM2 后台, 0 暂不启动: ").strip()
     if choice in ("1", "2"):
-        start(data, node, background=choice == "2")
+        if choice == "2":
+            manage_pm2(data, node, "pm2-restart")
+        else:
+            start(data, node)
 
 
 def first_run(data, node):
-    print("首次配置: 使用当前目录源码, 不下载、不拉取、不应用补丁, 不自动设置开机启动")
+    print("初始化/重新配置: 安装依赖、构建、填写配置, 再按需登录和设置. 已有配置可回车保留")
     if not confirm("继续安装锁定依赖并构建? 将运行本仓库中的第三方代码"):
         return False
     prepare(data, node)
@@ -507,50 +617,125 @@ def first_run(data, node):
     return True
 
 
+def menu_action(action, data, node):
+    """执行原菜单操作并输出分隔线, 不创建额外操作页"""
+    print(f"\n{SEPARATOR}", flush=True)
+    try:
+        execute(action, data, node)
+    except KeyboardInterrupt:
+        print("\n已退出当前操作, 前台模式请核对进程是否停止")
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, getpass.GetPassWarning) as error:
+        print(f"操作未完成: {error}")
+    finally:
+        print(SEPARATOR, flush=True)
+
+
 def menu(data, node):
     if not (data / "config.env").exists():
-        try:
-            if not first_run(data, node):
-                return
-        except KeyboardInterrupt:
-            print("\n已退出首次操作, 不会继续自动启动")
-            if not (data / "config.env").exists():
-                return
-        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, getpass.GetPassWarning) as error:
-            print(f"首次配置未全部完成: {error}")
-            if not (data / "config.env").exists():
-                return
-    actions = {"1": "start", "2": "pm2-start", "3": "configure", "4": "login", "5": "topic-menu",
-               "6": "extensions", "7": "check", "8": "build", "9": "pm2-menu"}
+        menu_action("setup", data, node)
+        if not (data / "config.env").exists():
+            return
+    actions = {"1": "setup", "2": "start", "3": "pm2-menu", "4": "configure", "5": "login",
+               "6": "topic-menu", "7": "extensions", "8": "check", "9": "build"}
     while True:
         print(f"\nTelePi 本地源码入口\n源码: {REPO}\n运行数据: {data}")
-        print("1 前台启动   2 PM2 后台启动   3 本机配置   4 Pi 登录\n5 会话窗口设置   6 扩展安装   7 本地检查   8 依赖/构建   9 PM2 管理   0 退出")
+        show_options([
+            "1 初始化/重新配置向导 (首次使用选这里)",
+            "2 前台启动", "3 PM2 后台管理 (也可双击 telepi-pm2.bat)",
+            "4 本机配置", "5 Pi 登录", "6 会话窗口设置", "7 扩展安装",
+            "8 本地检查", "9 依赖/构建", "0 退出",
+        ])
         choice = input("请选择: ").strip()
         if choice == "0":
             return
         action = actions.get(choice)
-        if action == "topic-menu":
-            selected = input("1 只读检查云端, 2 开启会话窗口, 3 机器人管理话题权限, 4 关闭本地窗口功能, 0 返回: ").strip()
-            if selected == "4":
+        if action in ("topic-menu", "pm2-menu"):
+            execute(action, data, node)
+        elif action:
+            menu_action(action, data, node)
+
+
+def topics_menu(data, node):
+    """操作完成或失败后留在会话窗口设置页, 仅选择返回时退出"""
+    actions = {"1": "topics-check", "2": "topics-enable", "3": "topics-managed", "4": "topics-disable"}
+    while True:
+        print("\nTelePi 会话窗口设置")
+        show_options([
+            "1 只读检查云端", "2 开启会话窗口", "3 机器人管理话题权限",
+            "4 关闭本地窗口功能", "0 返回",
+        ])
+        choice = input("请选择: ").strip()
+        if choice == "0":
+            return
+        action = actions.get(choice)
+        if not action:
+            continue
+        print(f"\n{SEPARATOR}", flush=True)
+        try:
+            if action == "topics-disable":
                 if confirm("仅关闭本地窗口功能? 不删除话题、不修改云端权限, 重启生效"):
                     save_config(data, {"TELEPI_HISTORY_TOPICS": "0"}, config_bytes(data))
-                continue
-            action = {"1": "topics-check", "2": "topics-enable", "3": "topics-managed"}.get(selected)
-        elif action == "pm2-menu":
-            selected = input("1 状态, 2 日志, 3 重启, 4 停止机器人, 5 停止专属守护进程, 0 返回: ").strip()
-            action = {"1": "pm2-status", "2": "pm2-logs", "3": "pm2-restart", "4": "pm2-stop", "5": "pm2-kill"}.get(selected)
+            else:
+                topics(data, node, action)
+        except KeyboardInterrupt:
+            print("\n已退出当前操作, 返回会话窗口设置")
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, getpass.GetPassWarning) as error:
+            print(f"操作未完成: {error}")
+        finally:
+            print(SEPARATOR, flush=True)
+
+
+def pm2_menu(data, node):
+    """独立管理服务, 启动时提示并补齐依赖和构建产物"""
+    actions = {"1": "pm2-restart", "2": "pm2-stop", "3": "pm2-update", "4": "pm2-logs",
+               "5": "pm2-status", "6": "build"}
+    while True:
+        print(f"\nTelePi PM2 管理\n源码: {REPO}\n运行数据: {data}")
+        show_options([
+            "1 启动/重启", "2 停止服务", "3 编译TelePi并启动/重启",
+            "4 日志", "5 状态", "6 修复依赖/构建", "0 返回/退出",
+        ])
+        if not (REPO / "node_modules").is_dir():
+            print("尚未安装依赖, 选择 1 将自动安装并构建; 未配置时请先通过 telepi.bat 初始化")
+        choice = input("请选择 [1]: ").strip() or "1"
+        if choice == "0":
+            return
+        action = actions.get(choice)
         if action:
+            print(f"\n{SEPARATOR}", flush=True)
             try:
+                if action == "build":
+                    has_pm2 = (REPO / "node_modules/pm2/bin/pm2").is_file()
+                    status = pm2_app_status(data, node) if has_pm2 else None
+                    active = status not in (None, "stopped", "errored") or running(data, node)
+                    if active:
+                        if not confirm("将按锁文件安装依赖并重新构建且会停止服务", default=True):
+                            continue
+                    else:
+                        print("服务已停止, 将按锁文件安装依赖并重新构建")
+                    if has_pm2:
+                        run_pm2(data, node, ["kill"])
+                    require_stopped(data, node)
                 execute(action, data, node)
             except KeyboardInterrupt:
-                print("\n已退出当前操作, 前台模式请检查进程是否停止, 后台日志退出不会停止机器人")
-            except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, getpass.GetPassWarning) as error:
+                print("\n已退出当前操作, 退出日志不会停止机器人")
+            except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
                 print(f"操作未完成: {error}")
+            finally:
+                print(SEPARATOR, flush=True)
 
 
 def execute(action, data, node):
     if action == "menu":
         menu(data, node)
+    elif action == "setup":
+        first_run(data, node)
+    elif action == "pm2-menu":
+        pm2_menu(data, node)
+    elif action == "pm2-shell":
+        pm2_shell(data, node)
+    elif action == "topic-menu":
+        topics_menu(data, node)
     elif action == "configure":
         configure(data)
     elif action == "build":
@@ -576,6 +761,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if os.name != "nt":
         raise RuntimeError("此统一入口仅支持 Windows, Linux/macOS 请使用项目 CLI")
+    configure_colors()
     data = data_directory(args.data_dir)
     execute(args.action, data, node_runtime())
 

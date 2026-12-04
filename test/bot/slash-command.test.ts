@@ -354,7 +354,7 @@ describe("bot slash-command helpers", () => {
 			"queue", "removequeue", "clearqueue", "cancelattachments",
 			"context", "compact", "tree", "branch", "fork", "clone", "label",
 			"notifications", "settings", "reload", "export", "import", "changelog",
-			"start", "help", "login", "logout", "trust", "share", "bug", "hotkeys", "quit",
+			"start", "help", "restart", "login", "logout", "trust", "share", "bug", "hotkeys", "quit",
 			"z_custom", "a_custom",
 		]);
 		expect(commands.find(item => item.command === "copy")?.description).toBe("重发上一条回复, 方便复制");

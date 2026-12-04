@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +48,30 @@ class NamespaceTests(unittest.TestCase):
         self.assertEqual(first, self.inspect(self.data, daemon=True))
         if os.name == "nt":
             self.assertEqual(first, self.inspect(Path(str(self.data).upper())))
+        self.assertFalse((self.data / "pm2-state/pm2.pid").exists())
+
+    def test_shell_environment_preflight_never_starts_daemon(self):
+        cli, env = tool.prepare_pm2_environment(self.data, Path(NODE))
+        self.assertEqual(cli, PM2 / "bin/pm2")
+        self.assertEqual(Path(env["PM2_HOME"]), self.data / "pm2-state")
+        self.assertIn("pm2-isolation.cjs", env["NODE_OPTIONS"])
+        self.assertFalse((self.data / "pm2-state/pm2.pid").exists())
+
+    @unittest.skipUnless(os.name == "nt", "本地命令垫片验证需要 Windows CMD")
+    def test_pm2_shell_uses_local_shim_and_isolated_channels(self):
+        actual_run = tool.run
+        reports = []
+        def command(arguments, **kwargs):
+            if list(arguments[1:]) == ["/D", "/K"]:
+                result = actual_run([arguments[0], "/D", "/C", "pm2 --telepi-check-isolation"], capture_output=True, timeout=30, **kwargs)
+                reports.append(json.loads(result.stdout))
+                return result
+            return actual_run(arguments, **kwargs)
+        with patch.object(tool, "run", side_effect=command), patch("builtins.print"):
+            tool.pm2_shell(self.data, Path(NODE))
+        self.assertEqual(len(reports), 1)
+        self.assertEqual(Path(reports[0]["home"]), (self.data / "pm2-state").resolve())
+        self.assertTrue(reports[0]["rpc"].startswith(r"\\.\pipe\telepi-"))
         self.assertFalse((self.data / "pm2-state/pm2.pid").exists())
 
     def test_preload_path_with_spaces_and_unicode_is_supported(self):
@@ -98,6 +123,45 @@ class NamespaceTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout.decode().strip(), "NORMAL_NODE_OK")
 
+    @unittest.skipUnless((ROOT / "dist/bot/restart.js").is_file(), "需要当前重启模块的构建产物")
+    def test_remote_restart_respawns_and_sends_receipt_to_original_topic(self):
+        script = self.data / "restart-fixture.mjs"
+        script.write_text(
+            'import fs from "node:fs";\n'
+            + 'import { createRestartController } from ' + json.dumps((ROOT / "dist/bot/restart.js").as_uri()) + ';\n'
+            + 'setInterval(() => {}, 1000);\n'
+            + 'const messages = [];\n'
+            + 'const api = { async sendMessage(chat, text, options) { messages.push({chat, text, options}); if (text === "TelePi 重启成功") fs.writeFileSync("receipt.json", JSON.stringify({pid:process.pid, chat, text, options})); return {message_id:1}; } };\n'
+            + 'const controller = createRestartController({allowedUserIds:new Set([100]), stateFile:".tg/restart-request.json"});\n'
+            + 'if (fs.existsSync("first-pid.json")) { await controller.notifyReady(api, 5); }\n'
+            + 'else {\n'
+            + 'fs.writeFileSync("first-pid.json", JSON.stringify(process.pid));\n'
+            + 'let command, callback; controller.register({api, command(name, handler) {command=handler;}, callbackQuery(pattern, handler) {callback=handler;}});\n'
+            + 'const ctx = {chat:{id:100},from:{id:100},me:{id:5},message:{message_thread_id:77}};\n'
+            + 'await command(ctx); const token = messages.at(-1).options.reply_markup.inline_keyboard[0][0].callback_data.split("_").at(-1);\n'
+            + 'await callback({...ctx,message:undefined,callbackQuery:{message:{message_thread_id:77}},match:["","yes",token],answerCallbackQuery:async()=>{}});\n'
+            + '}\n', encoding="utf-8")
+        config = tool.pm2_config(self.data, Path(NODE))
+        value = json.loads(config.read_text(encoding="utf-8").split("module.exports = ", 1)[1].removesuffix(";\n"))
+        value["apps"][0].update({"script": str(script), "restart_delay": 200})
+        config.write_text("module.exports = " + json.dumps(value) + ";\n", encoding="utf-8")
+        try:
+            tool.run_pm2(self.data, Path(NODE), ["start", str(config), "--only", tool.APP], capture_output=True, timeout=45)
+            receipt_file = self.data / "receipt.json"
+            deadline = time.monotonic() + 20
+            while not receipt_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.2)
+            self.assertTrue(receipt_file.exists(), "临时进程未完成重启和模拟回执")
+            receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
+            first_pid = json.loads((self.data / "first-pid.json").read_text(encoding="utf-8"))
+            self.assertNotEqual(receipt["pid"], first_pid)
+            self.assertEqual(receipt["chat"], 100)
+            self.assertEqual(receipt["options"], {"message_thread_id": 77})
+            self.assertFalse((self.data / ".tg/restart-request.json").exists())
+        finally:
+            if (self.data / "pm2-state/pm2.pid").is_file():
+                tool.run_pm2(self.data, Path(NODE), ["kill"], capture_output=True, timeout=45)
+
     def test_two_real_daemons_with_same_app_name_are_independent(self):
         # 实际操作前同时预检两个客户端和守护入口, 禁止退回 Windows 默认管道
         for data in (self.data, self.other):
@@ -132,10 +196,12 @@ class NamespaceTests(unittest.TestCase):
                 value["apps"][0]["script"] = str(dummy)
                 config.write_text("module.exports = " + json.dumps(value) + ";\n", encoding="utf-8")
                 attempts.append(data)
+                self.assertIsNone(tool.pm2_app_status(data, Path(NODE)))
                 command(data, "start", str(config), "--only", tool.APP)
                 app = online(data)
                 self.assertEqual(Path(app["pm2_env"]["pm_exec_path"]).resolve(), dummy.resolve())
                 self.assertTrue((data / "pm2-state/pm2.pid").is_file())
+            self.assertEqual(tool.pm2_app_status(self.data, Path(NODE)), "online")
             first = online(self.data)
             second = online(self.other)
             self.assertNotEqual(first["pid"], second["pid"])
@@ -143,6 +209,7 @@ class NamespaceTests(unittest.TestCase):
             second_daemon = (self.other / "pm2-state/pm2.pid").read_text().strip()
             self.assertNotEqual(first_daemon, second_daemon)
             command(self.data, "stop", tool.APP)
+            self.assertEqual(tool.pm2_app_status(self.data, Path(NODE)), "stopped")
             self.assertEqual(online(self.other)["pid"], second["pid"])
             command(self.data, "kill")
             attempts.remove(self.data)

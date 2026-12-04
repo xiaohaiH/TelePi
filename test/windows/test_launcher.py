@@ -58,6 +58,11 @@ class Fixture(unittest.TestCase):
             compiler = self.repo / "node_modules/typescript/bin/tsc"
             compiler.parent.mkdir(parents=True, exist_ok=True)
             compiler.write_text('// 测试编译器', encoding="utf-8")
+            package = self.repo / "node_modules/pm2/package.json"
+            package.parent.mkdir(parents=True, exist_ok=True)
+            package.write_text(json.dumps({"version": tool.PM2_VERSION}), encoding="utf-8")
+            (package.parent / "bin").mkdir(exist_ok=True)
+            (package.parent / "bin/pm2").write_text('// 测试 PM2', encoding="utf-8")
         if "--build-only" in args:
             shutil.rmtree(self.repo / "dist", ignore_errors=True)
         if args[-1].endswith("/tsc") or args[-1].endswith(chr(92) + "tsc"):
@@ -108,7 +113,7 @@ class InputTests(Fixture):
         self.assertEqual(lock["packages"][""].get("optionalDependencies"), package.get("optionalDependencies"))
         self.assertFalse(package.get("private", False))
         self.assertEqual(package["publishConfig"]["access"], "public")
-        self.assertEqual(package["files"], ["dist", "extensions", "launchd", ".env.example", "README.md", "docs/windows.md", "docs/source-migration.md", "docs/pi-commands.md", "LICENSE"])
+        self.assertEqual(package["files"], ["dist", "extensions", "launchd", ".env.example", "README.md", "docs/windows.md", "docs/pi-commands.md", "LICENSE"])
 
     def test_no_retired_commands(self):
         for command in ("install", "attachments", "history", "topic-routing", "helpers"):
@@ -152,6 +157,14 @@ class ConfigTests(Fixture):
         self.assertEqual(values["TELEPI_WORKSPACE"], self.workspace.as_posix())
         self.assertEqual(values["PI_SESSION_PATH"], "old-session.jsonl")
         self.assertIn("# 用户注释", (self.data / "config.env").read_text(encoding="utf-8"))
+
+    def test_config_save_defaults_yes_on_enter(self):
+        self.config()
+        with patch.object(tool.sys.stdin, "isatty", return_value=True), patch.object(tool.getpass, "getpass", return_value=""):
+            with patch("builtins.input", side_effect=["200", "", "", ""]) as user_input, patch("builtins.print"):
+                self.assertTrue(tool.configure(self.data))
+        self.assertEqual(tool.read_config(self.data)["TELEGRAM_ALLOWED_USER_IDS"], "200")
+        self.assertIn("[Y/n]", user_input.call_args.args[0])
 
     def test_cancel_saves_no_secret(self):
         with patch.object(tool.sys.stdin, "isatty", return_value=True), patch.object(tool.getpass, "getpass", return_value="123:TEST_ONLY"):
@@ -455,6 +468,10 @@ class CloudTests(Fixture):
 
 
 class MenuAndPm2Tests(Fixture):
+    def setUp(self):
+        super().setUp()
+        (self.repo / "node_modules").mkdir()
+
     def test_existing_config_menu_exits_without_installing(self):
         self.config()
         with patch("builtins.input", return_value="0"), patch("builtins.print"), patch.object(tool, "prepare") as prepare:
@@ -497,9 +514,10 @@ class MenuAndPm2Tests(Fixture):
         for pm2 in (False, True):
             for inherited in ("0", "1"):
                 with self.subTest(pm2=pm2, inherited=inherited):
-                    with patch.dict(os.environ, {"TELEPI_HISTORY_TOPICS": inherited}):
+                    with patch.dict(os.environ, {"TELEPI_HISTORY_TOPICS": inherited, "TELEPI_PM2_MANAGED": "1"}):
                         env = tool.child_env(self.data, pm2=pm2)
                     self.assertNotIn("TELEPI_HISTORY_TOPICS", env)
+                    self.assertNotIn("TELEPI_PM2_MANAGED", env)
                     self.assertEqual(env["TELEPI_CONFIG"], str(self.data / "config.env"))
 
     def test_pm2_environment_drops_inherited_routing_and_preloads_isolation(self):
@@ -560,18 +578,424 @@ class MenuAndPm2Tests(Fixture):
         app = data["apps"][0]
         self.assertEqual(app["instances"], 1)
         self.assertEqual(app["env"]["TELEPI_DATA_DIR"], str(self.data))
+        self.assertEqual(app["env"]["TELEPI_PM2_MANAGED"], "1")
         self.assertEqual(app["max_restarts"], 5)
 
-    def test_restart_cancel_does_not_stop_or_start(self):
-        with patch("builtins.input", return_value="n"), patch.object(tool, "run_pm2") as pm2:
-            tool.manage_pm2(self.data, Path("node"), "pm2-restart")
+    def test_setup_can_be_selected_with_existing_config(self):
+        self.config()
+        with patch("builtins.input", side_effect=["1", "0"]), patch("builtins.print"), patch.object(tool, "first_run") as setup:
+            tool.menu(self.data, Path("node"))
+        setup.assert_called_once_with(self.data, Path("node"))
+
+    def test_pm2_menu_repeats_and_routes_restart_directly(self):
+        with patch("builtins.input", side_effect=["1", "5", "0"]), patch("builtins.print"), patch.object(tool, "manage_pm2") as manage:
+            tool.pm2_menu(self.data, Path("node"))
+        self.assertEqual([call.args[2] for call in manage.call_args_list], ["pm2-restart", "pm2-status"])
+
+    def test_pm2_menu_rebuild_label_is_explicit(self):
+        with patch("builtins.input", return_value="0"), patch("sys.stdout", new_callable=io.StringIO) as output:
+            tool.pm2_menu(self.data, Path("node"))
+        self.assertIn("3 编译TelePi并启动/重启", output.getvalue())
+        self.assertIn("1 启动/重启", output.getvalue())
+        self.assertNotIn("后台启动", output.getvalue())
+        self.assertIn("2 停止服务", output.getvalue())
+        self.assertNotIn("全部停止", output.getvalue())
+        self.assertNotIn("停止机器人", output.getvalue())
+        self.assertNotIn("更新并重启", output.getvalue())
+
+    def test_menu_options_use_uniform_cyan_on_interactive_terminal(self):
+        with patch("sys.stdout", new_callable=io.StringIO) as output, patch.dict(os.environ, {}, clear=True), patch.object(tool, "ANSI_ENABLED", True):
+            with patch.object(output, "isatty", return_value=True), patch("builtins.input", return_value="0"):
+                tool.pm2_menu(self.data, Path("node"))
+        self.assertIn("\033[96m1 启动/重启\033[0m", output.getvalue())
+        self.assertIn("\033[96m2 停止服务\033[0m", output.getvalue())
+        self.assertIn("\033[96m3 编译TelePi并启动/重启\033[0m", output.getvalue())
+
+    def test_color_is_disabled_for_redirected_output_or_no_color(self):
+        with patch("sys.stdout", new_callable=io.StringIO), patch.object(tool, "ANSI_ENABLED", True):
+            self.assertEqual(tool.colored("选项", "green"), "选项")
+        with patch("sys.stdout", new_callable=io.StringIO) as output, patch.object(tool, "ANSI_ENABLED", True):
+            with patch.object(output, "isatty", return_value=True), patch.dict(os.environ, {"NO_COLOR": ""}):
+                self.assertEqual(tool.colored("选项", "red"), "选项")
+
+    def test_pm2_execution_is_separated_on_success_error_and_interrupt(self):
+        for error in (None, RuntimeError("模拟错误"), KeyboardInterrupt()):
+            def execute(*args):
+                print("执行内容")
+                if error is not None:
+                    raise error
+            with self.subTest(error=error), patch("builtins.input", side_effect=["5", "0"]), patch("sys.stdout", new_callable=io.StringIO) as output:
+                with patch.object(tool, "execute", side_effect=execute):
+                    tool.pm2_menu(self.data, Path("node"))
+            lines = output.getvalue().splitlines()
+            borders = [index for index, line in enumerate(lines) if line == tool.SEPARATOR]
+            self.assertEqual(len(borders), 2)
+            self.assertLess(borders[0], lines.index("执行内容"))
+            self.assertGreater(borders[1], lines.index("执行内容"))
+
+    def test_pm2_cancel_still_prints_closing_separator(self):
+        with patch("builtins.input", side_effect=["6", "n", "0"]), patch("sys.stdout", new_callable=io.StringIO) as output:
+            with patch.object(tool, "running", return_value=True), patch.object(tool, "prepare") as prepare:
+                tool.pm2_menu(self.data, Path("node"))
+        self.assertEqual(output.getvalue().splitlines().count(tool.SEPARATOR), 2)
+        prepare.assert_not_called()
+
+    def test_topics_menu_stays_on_page_after_success_error_and_interrupt(self):
+        for error in (None, RuntimeError("机器人仍在运行"), KeyboardInterrupt()):
+            def operation(*args):
+                print("会话设置执行内容")
+                if error is not None:
+                    raise error
+            with self.subTest(error=error), patch("builtins.input", side_effect=["2", "0"]), patch("sys.stdout", new_callable=io.StringIO) as output:
+                with patch.object(tool, "topics", side_effect=operation):
+                    tool.topics_menu(self.data, Path("node"))
+            text = output.getvalue()
+            self.assertEqual(text.count("TelePi 会话窗口设置"), 2)
+            lines = text.splitlines()
+            borders = [index for index, line in enumerate(lines) if line == tool.SEPARATOR]
+            self.assertEqual(len(borders), 2)
+            self.assertLess(borders[0], lines.index("会话设置执行内容"))
+            self.assertGreater(borders[1], lines.index("会话设置执行内容"))
+
+    def test_topics_menu_cancel_stays_and_closes_separator(self):
+        with patch("builtins.input", side_effect=["4", "n", "1", "0"]), patch("sys.stdout", new_callable=io.StringIO) as output:
+            with patch.object(tool, "save_config") as save, patch.object(tool, "topics") as topics:
+                tool.topics_menu(self.data, Path("node"))
+        save.assert_not_called()
+        topics.assert_called_once_with(self.data, Path("node"), "topics-check")
+        self.assertEqual(output.getvalue().count("TelePi 会话窗口设置"), 3)
+        self.assertEqual(output.getvalue().splitlines().count(tool.SEPARATOR), 4)
+
+    def test_topics_failure_does_not_return_home_until_explicit_back(self):
+        self.config()
+        with patch("builtins.input", side_effect=["6", "2", "1", "0", "0"]), patch("sys.stdout", new_callable=io.StringIO) as output:
+            with patch.object(tool, "topics", side_effect=[RuntimeError("机器人仍在运行"), None]) as topics:
+                tool.menu(self.data, Path("node"))
+        self.assertEqual([call.args[2] for call in topics.call_args_list], ["topics-enable", "topics-check"])
+        self.assertEqual(output.getvalue().count("TelePi 本地源码入口"), 2)
+        self.assertEqual(output.getvalue().count("TelePi 会话窗口设置"), 3)
+
+    def test_all_main_operations_redisplay_original_menu_without_retry_page(self):
+        self.config()
+        actions = {"1": "setup", "2": "start", "4": "configure", "5": "login",
+                   "7": "extensions", "8": "check", "9": "build"}
+        for choice, action in actions.items():
+            for result in (None, False, RuntimeError("模拟失败"), KeyboardInterrupt()):
+                def operation(*args):
+                    if isinstance(result, BaseException):
+                        raise result
+                    return result
+                with self.subTest(action=action, result=result), patch("builtins.input", side_effect=[choice, choice, "0"]):
+                    with patch("sys.stdout", new_callable=io.StringIO) as output, patch.object(tool, "execute", side_effect=operation) as execute:
+                        tool.menu(self.data, Path("node"))
+                self.assertEqual([call.args[0] for call in execute.call_args_list], [action, action])
+                self.assertEqual(output.getvalue().count("TelePi 本地源码入口"), 3)
+                self.assertEqual(output.getvalue().splitlines().count(tool.SEPARATOR), 4)
+                self.assertNotIn("再次执行", output.getvalue())
+
+    def test_main_menu_invalid_choice_does_not_execute_operation(self):
+        self.config()
+        with patch("builtins.input", side_effect=["invalid", "", "0"]), patch("builtins.print"), patch.object(tool, "execute") as execute:
+            tool.menu(self.data, Path("node"))
+        execute.assert_not_called()
+
+    def test_main_menu_execution_is_separated(self):
+        self.config()
+        with patch("builtins.input", side_effect=["8", "0"]), patch("sys.stdout", new_callable=io.StringIO) as output:
+            with patch.object(tool, "execute", side_effect=lambda *args: print("检查内容")):
+                tool.menu(self.data, Path("node"))
+        self.assertEqual(len(tool.SEPARATOR), 60)
+        self.assertIn(f"{tool.SEPARATOR}\n检查内容\n{tool.SEPARATOR}", output.getvalue())
+
+    def test_pm2_menu_enter_defaults_to_start_restart(self):
+        with patch("builtins.input", side_effect=["", "0"]), patch("builtins.print"), patch.object(tool, "manage_pm2") as manage:
+            tool.pm2_menu(self.data, Path("node"))
+        manage.assert_called_once_with(self.data, Path("node"), "pm2-restart")
+
+    def test_stop_service_exits_pm2_and_bot(self):
+        for action in ("pm2-stop", "pm2-kill"):
+            with self.subTest(action=action), patch("builtins.input", return_value="y"), patch.object(tool, "run_pm2") as pm2:
+                tool.manage_pm2(self.data, Path("node"), action)
+            pm2.assert_called_once_with(self.data, Path("node"), ["kill"])
+        with patch("builtins.input", return_value=""), patch.object(tool, "run_pm2") as pm2:
+            tool.manage_pm2(self.data, Path("node"), "pm2-stop")
+        pm2.assert_called_once_with(self.data, Path("node"), ["kill"])
+
+    def test_confirm_defaults_are_explicit(self):
+        with patch("builtins.input", return_value="") as user_input:
+            self.assertTrue(tool.confirm("重启?", default=True))
+        self.assertIn("[Y/n]", user_input.call_args.args[0])
+        with patch("builtins.input", return_value=""):
+            self.assertTrue(tool.confirm("继续?"))
+            self.assertFalse(tool.confirm("取消优先?", default=False))
+        with patch("builtins.input", return_value="n"):
+            self.assertFalse(tool.confirm("重启?", default=True))
+
+    def test_extension_install_confirmation_defaults_yes(self):
+        with patch("builtins.input", return_value="") as user_input, patch("builtins.print"):
+            with patch.object(tool, "prepare"), patch.object(tool, "run") as run:
+                tool.install_extensions(self.data, Path("node"))
+        self.assertIn("[Y/n]", user_input.call_args.args[0])
+        self.assertEqual(run.call_count, 2)
+
+    def test_extension_install_displays_local_auth_instructions(self):
+        with patch("builtins.input", return_value=""), patch("sys.stdout", new_callable=io.StringIO) as output:
+            with patch.object(tool, "prepare"), patch.object(tool, "run"):
+                tool.install_extensions(self.data, Path("node"))
+        for step in ("/reload", "无需重启整个 TelePi", "同一系统用户共享", "不会自动跟随 PI_CODING_AGENT_DIR", "/figma-auth", "/chrome onboard", "chrome://extensions", "/chrome authorize", "/chrome doctor", "/chrome revoke", "按会话生效"):
+            self.assertIn(step, output.getvalue())
+
+    def test_bootstrap_environment_install_defaults_yes(self):
+        bootstrap = (ROOT / "scripts/windows/bootstrap.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("使用 winget 安装? [Y/n]", bootstrap)
+        self.assertIn("if ($answer -and $answer -ne 'y')", bootstrap)
+        self.assertNotIn("[y/N]", bootstrap)
+
+    def test_stop_confirmation_defaults_yes(self):
+        with patch.object(tool, "confirm", return_value=False) as confirm, patch.object(tool, "run_pm2") as pm2:
+            tool.manage_pm2(self.data, Path("node"), "pm2-stop")
+        self.assertTrue(confirm.call_args.kwargs["default"])
         pm2.assert_not_called()
+
+    def test_pm2_menu_repair_requires_confirmation(self):
+        with patch("builtins.input", side_effect=["6", "n", "0"]), patch("builtins.print"), patch.object(tool, "running", return_value=True), patch.object(tool, "prepare") as prepare:
+            tool.pm2_menu(self.data, Path("node"))
+        prepare.assert_not_called()
+
+    def test_pm2_repair_stops_service_before_build(self):
+        cli = self.repo / "node_modules/pm2/bin/pm2"
+        cli.parent.mkdir(parents=True)
+        cli.write_text('// 测试 PM2', encoding="utf-8")
+        operations = []
+        with patch("builtins.input", side_effect=["6", "0"]), patch("builtins.print"), patch.object(tool, "pm2_app_status", return_value="online"):
+            with patch.object(tool, "run_pm2", side_effect=lambda data, node, args: operations.append(args)), patch.object(tool, "require_stopped", side_effect=lambda *args: operations.append("stopped")):
+                with patch.object(tool, "prepare", side_effect=lambda *args: operations.append("build")), patch.object(tool, "confirm", return_value=True) as confirm:
+                    tool.pm2_menu(self.data, Path("node"))
+        self.assertEqual(operations, [["kill"], "stopped", "build"])
+        confirm.assert_called_once_with("将按锁文件安装依赖并重新构建且会停止服务", default=True)
+
+    def test_pm2_repair_stop_failure_does_not_build(self):
+        cli = self.repo / "node_modules/pm2/bin/pm2"
+        cli.parent.mkdir(parents=True)
+        cli.write_text('// 测试 PM2', encoding="utf-8")
+        with patch("builtins.input", side_effect=["6", "y", "0"]), patch("builtins.print"), patch.object(tool, "pm2_app_status", return_value="online"):
+            with patch.object(tool, "run_pm2", side_effect=RuntimeError("停止失败")), patch.object(tool, "prepare") as prepare:
+                tool.pm2_menu(self.data, Path("node"))
+        prepare.assert_not_called()
+
+    def test_pm2_repair_stopped_service_needs_no_confirmation(self):
+        cli = self.repo / "node_modules/pm2/bin/pm2"
+        cli.parent.mkdir(parents=True)
+        cli.write_text('// 测试 PM2', encoding="utf-8")
+        for status in (None, "stopped", "errored"):
+            with self.subTest(status=status), patch("builtins.input", side_effect=["6", "0"]), patch("builtins.print"):
+                with patch.object(tool, "pm2_app_status", return_value=status), patch.object(tool, "running", return_value=False), patch.object(tool, "confirm", side_effect=AssertionError("已停止不应确认")):
+                    with patch.object(tool, "run_pm2") as pm2, patch.object(tool, "require_stopped"), patch.object(tool, "prepare") as prepare:
+                        tool.pm2_menu(self.data, Path("node"))
+            pm2.assert_called_once_with(self.data, Path("node"), ["kill"])
+            prepare.assert_called_once_with(self.data, Path("node"))
+
+    def test_pm2_repair_without_dependencies_or_service_needs_no_confirmation(self):
+        with patch("builtins.input", side_effect=["6", "0"]), patch("builtins.print"), patch.object(tool, "running", return_value=False):
+            with patch.object(tool, "confirm", side_effect=AssertionError("已停止不应确认")), patch.object(tool, "run_pm2") as pm2:
+                with patch.object(tool, "require_stopped"), patch.object(tool, "prepare") as prepare:
+                    tool.pm2_menu(self.data, Path("node"))
+        prepare.assert_called_once_with(self.data, Path("node"))
+        pm2.assert_not_called()
+
+    def test_pm2_repair_unknown_status_never_builds(self):
+        cli = self.repo / "node_modules/pm2/bin/pm2"
+        cli.parent.mkdir(parents=True)
+        cli.write_text('// 测试 PM2', encoding="utf-8")
+        with patch("builtins.input", side_effect=["6", "0"]), patch("builtins.print"):
+            with patch.object(tool, "pm2_app_status", side_effect=RuntimeError("状态不明")), patch.object(tool, "run_pm2") as pm2, patch.object(tool, "prepare") as prepare:
+                tool.pm2_menu(self.data, Path("node"))
+        pm2.assert_not_called()
+        prepare.assert_not_called()
+
+    def test_pm2_menu_error_keeps_menu_open(self):
+        with patch("builtins.input", side_effect=["1", "0"]), patch("sys.stdout", new_callable=io.StringIO) as output:
+            tool.pm2_menu(self.data, Path("node"))
+        self.assertIn("操作未完成", output.getvalue())
+
+    def test_independent_pm2_bat_uses_shared_bootstrap(self):
+        entry = (ROOT / "telepi-pm2.bat").read_text(encoding="utf-8")
+        self.assertIn('"%~dp0scripts\\windows\\bootstrap.ps1" -Action pm2-menu', entry)
+        bootstrap = (ROOT / "scripts/windows/bootstrap.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("param([string]$Action = 'menu')", bootstrap)
+        self.assertIn("'launcher.py') $Action", bootstrap)
+
+    def test_pm2_environment_bat_uses_shared_bootstrap(self):
+        entry = (ROOT / "telepi-pm2-env.bat").read_text(encoding="utf-8")
+        self.assertIn('"%~dp0scripts\\windows\\bootstrap.ps1" -Action pm2-shell', entry)
+        self.assertIn("pm2-shell", tool.ACTIONS)
+        with patch.object(tool, "pm2_shell") as shell:
+            tool.execute("pm2-shell", self.data, Path("node"))
+        shell.assert_called_once_with(self.data, Path("node"))
+
+    def test_pm2_shell_prepares_isolation_local_path_and_does_not_start_service(self):
+        shim = self.repo / "node_modules/.bin/pm2.cmd"
+        shim.parent.mkdir(parents=True)
+        shim.write_text('@echo off', encoding="utf-8")
+        node = self.base / "node & 运行环境/node.exe"
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "TEST_ONLY", "TELEGRAM_BOT_TOKEN": "TEST_ONLY", "TELEPI_PM2_MANAGED": "1"}):
+            env = tool.child_env(self.data, pm2=True)
+        with patch.object(tool, "prepare_pm2_environment", return_value=(self.repo / "node_modules/pm2/bin/pm2", env)) as isolation:
+            with patch.object(tool, "run") as run, patch.object(tool, "prepare") as prepare, patch("builtins.print"):
+                tool.pm2_shell(self.data, node)
+        isolation.assert_called_once_with(self.data, node)
+        prepare.assert_not_called()
+        run.assert_called_once()
+        args = run.call_args.args[0]
+        self.assertEqual(args[1:], ["/D", "/K"])
+        self.assertEqual(run.call_args.kwargs["cwd"], self.repo)
+        shell_env = run.call_args.kwargs["env"]
+        self.assertEqual(shell_env["PATH"].split(os.pathsep)[:2], [str(shim.parent), str(node.parent)])
+        self.assertEqual(shell_env["PM2_HOME"], str(self.data / "pm2-state"))
+        self.assertIn("pm2-isolation.cjs", shell_env["NODE_OPTIONS"])
+        self.assertEqual(shell_env["TELEPI_CONFIG"], str(self.data / "config.env"))
+        for key in ("OPENAI_API_KEY", "TELEGRAM_BOT_TOKEN", "TELEPI_PM2_MANAGED"):
+            self.assertNotIn(key, shell_env)
+
+    def test_pm2_shell_missing_shim_or_failed_isolation_never_opens_shell(self):
+        with patch.object(tool, "run") as run, patch.object(tool, "prepare_pm2_environment") as isolation:
+            with self.assertRaisesRegex(RuntimeError, "不使用全局 PM2"):
+                tool.pm2_shell(self.data, Path("node"))
+        run.assert_not_called()
+        isolation.assert_not_called()
+        shim = self.repo / "node_modules/.bin/pm2.cmd"
+        shim.parent.mkdir(parents=True)
+        shim.write_text('@echo off', encoding="utf-8")
+        with patch.object(tool, "prepare_pm2_environment", side_effect=RuntimeError("隔离失败")), patch.object(tool, "run") as run:
+            with self.assertRaisesRegex(RuntimeError, "隔离失败"):
+                tool.pm2_shell(self.data, Path("node"))
+        run.assert_not_called()
+
+    def test_restart_only_calls_pm2_without_sdk_config_build_or_dependency_checks(self):
+        with patch("builtins.input", return_value=""), patch("builtins.print"), patch.object(tool, "pm2_app_status", return_value="online"):
+            with patch.object(tool, "validate_start") as validate, patch.object(tool, "require_stopped") as stopped, patch.object(tool, "pm2_available") as dependencies:
+                with patch.object(tool, "prepare") as prepare, patch.object(tool, "run_pm2") as pm2:
+                    tool.manage_pm2(self.data, Path("node"), "pm2-restart")
+        prepare.assert_not_called()
+        validate.assert_not_called()
+        stopped.assert_not_called()
+        dependencies.assert_not_called()
+        pm2.assert_called_once_with(self.data, Path("node"), ["restart", tool.APP])
+
+    def test_start_restart_handles_missing_stopped_and_errored_app(self):
+        output = self.repo / "dist/index.js"
+        output.parent.mkdir()
+        output.write_text('// 测试入口', encoding="utf-8")
+        for status in (None, "stopped", "errored"):
+            with self.subTest(status=status), patch("builtins.input", side_effect=AssertionError("启动不应请求确认")), patch("builtins.print"):
+                with patch.object(tool, "pm2_cli"), patch.object(tool, "pm2_app_status", return_value=status), patch.object(tool, "validate_start"):
+                    with patch.object(tool, "require_stopped"), patch.object(tool, "prepare") as prepare, patch.object(tool, "run_pm2") as pm2:
+                        tool.manage_pm2(self.data, Path("node"), "pm2-restart")
+            prepare.assert_not_called()
+            self.assertEqual(pm2.call_args.args[2][0], "startOrRestart")
+            self.assertEqual(pm2.call_count, 1 if status is None else 2)
+
+    def test_start_restart_refuses_foreground_lock_when_pm2_is_absent(self):
+        output = self.repo / "dist/index.js"
+        output.parent.mkdir()
+        output.write_text('// 测试入口', encoding="utf-8")
+        with patch("builtins.input", return_value="y"), patch("builtins.print"), patch.object(tool, "pm2_cli"), patch.object(tool, "validate_start"):
+            with patch.object(tool, "pm2_app_status", return_value=None), patch.object(tool, "running", return_value=True), patch.object(tool, "run_pm2") as pm2:
+                with self.assertRaisesRegex(RuntimeError, "仍在运行"):
+                    tool.manage_pm2(self.data, Path("node"), "pm2-restart")
+        pm2.assert_not_called()
+
+    def test_pm2_status_parses_only_target_and_rejects_unknown_results(self):
+        for payload, expected in (([], None), ([{"name": "other"}], None), ([{"name": tool.APP, "pm2_env": {"status": "online"}}], "online")):
+            with self.subTest(payload=payload), patch.object(tool, "run_pm2", return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(payload))):
+                self.assertEqual(tool.pm2_app_status(self.data, Path("node")), expected)
+        for payload in ("invalid", "{}", '[{"name":"telepi"}]', '[{"name":"telepi","pm2_env":{"status":"unknown"}}]'):
+            with self.subTest(payload=payload), patch.object(tool, "run_pm2", return_value=subprocess.CompletedProcess([], 0, stdout=payload)):
+                with self.assertRaisesRegex(RuntimeError, "无法确认"):
+                    tool.pm2_app_status(self.data, Path("node"))
+
+    def test_status_failure_never_stops_or_starts(self):
+        with patch.object(tool, "pm2_cli"), patch.object(tool, "pm2_app_status", side_effect=RuntimeError("状态不明")), patch.object(tool, "run_pm2") as pm2:
+            with self.assertRaisesRegex(RuntimeError, "状态不明"):
+                tool.manage_pm2(self.data, Path("node"), "pm2-restart")
+        pm2.assert_not_called()
+
+    def test_existing_node_modules_is_not_audited_or_reinstalled(self):
+        with patch.object(tool, "pm2_app_status", side_effect=RuntimeError("无法调用 PM2")), patch.object(tool, "prepare") as prepare:
+            with self.assertRaisesRegex(RuntimeError, "无法调用 PM2"):
+                tool.manage_pm2(self.data, Path("node"), "pm2-restart")
+        prepare.assert_not_called()
+
+    def test_first_start_installs_when_node_modules_is_absent(self):
+        (self.repo / "node_modules").rmdir()
+        operations = []
+        def prepare(*args):
+            operations.append("install")
+            (self.repo / "node_modules").mkdir()
+            output = self.repo / "dist/index.js"
+            output.parent.mkdir()
+            output.write_text('// 测试入口', encoding="utf-8")
+        with patch("builtins.input", side_effect=AssertionError("首次启动不应请求确认")), patch("builtins.print"), patch.object(tool, "prepare", side_effect=prepare):
+            with patch.object(tool, "require_stopped"), patch.object(tool, "validate_start"), patch.object(tool, "pm2_app_status", side_effect=lambda *args: operations.append("status") or None):
+                with patch.object(tool, "run_pm2", side_effect=lambda *args: operations.append("start")):
+                    tool.manage_pm2(self.data, Path("node"), "pm2-restart")
+        self.assertEqual(operations, ["install", "status", "start"])
+
+    def test_first_start_install_refuses_active_lock(self):
+        (self.repo / "node_modules").rmdir()
+        with patch("builtins.input", return_value=""), patch("builtins.print"), patch.object(tool, "running", return_value=True), patch.object(tool, "prepare") as prepare:
+            with self.assertRaisesRegex(RuntimeError, "仍在运行"):
+                tool.manage_pm2(self.data, Path("node"), "pm2-restart")
+        prepare.assert_not_called()
+
+    def test_rebuild_start_restart_never_requests_confirmation(self):
+        for status in (None, "online"):
+            with self.subTest(status=status), patch("builtins.input", side_effect=AssertionError("选项 3 不应请求确认")), patch("builtins.print"):
+                with patch.object(tool, "pm2_app_status", return_value=status), patch.object(tool, "require_stopped"), patch.object(tool, "validate_start"):
+                    with patch.object(tool, "prepare") as prepare, patch.object(tool, "run_pm2") as pm2:
+                        tool.manage_pm2(self.data, Path("node"), "pm2-update")
+            prepare.assert_called_once_with(self.data, Path("node"))
+            self.assertEqual(pm2.call_args.args[2][0], "startOrRestart")
+
+    def test_update_stops_before_build_and_never_starts_after_failure(self):
+        with patch("builtins.input", return_value="y"), patch.object(tool, "pm2_cli"), patch.object(tool, "validate_start"), patch.object(tool, "require_stopped"), patch.object(tool, "pm2_app_status", return_value="online"):
+            with patch.object(tool, "prepare", side_effect=RuntimeError("模拟构建失败")), patch.object(tool, "run_pm2") as pm2:
+                with self.assertRaisesRegex(RuntimeError, "模拟构建失败"):
+                    tool.manage_pm2(self.data, Path("node"), "pm2-update")
+        self.assertEqual(pm2.call_count, 1)
+        self.assertEqual(pm2.call_args.args[2], ["stop", tool.APP])
+
+    def test_restart_never_requests_confirmation(self):
+        with patch("builtins.input", side_effect=AssertionError("重启不应请求确认")), patch("builtins.print"):
+            with patch.object(tool, "pm2_app_status", return_value="online"), patch.object(tool, "run_pm2") as pm2:
+                tool.manage_pm2(self.data, Path("node"), "pm2-restart")
+        pm2.assert_called_once_with(self.data, Path("node"), ["restart", tool.APP])
 
     def test_start_refuses_existing_foreground_instance(self):
         with patch.object(tool, "running", return_value=True), patch.object(tool, "prepare") as prepare:
             with self.assertRaises(RuntimeError):
                 tool.start(self.data, Path("node"), background=True)
         prepare.assert_not_called()
+
+    def test_missing_pm2_invalidates_dependency_cache(self):
+        self.sources()
+        with patch.object(tool, "run", side_effect=self.fake_command), patch.object(tool, "npm_cli", return_value=Path("npm-cli.js")), patch.object(tool, "require_stopped"), patch("builtins.print"):
+            tool.prepare(self.data, Path("node"))
+            (self.repo / "node_modules/pm2/bin/pm2").unlink()
+            with patch.object(tool, "run", side_effect=self.fake_command) as run:
+                tool.prepare(self.data, Path("node"))
+        self.assertTrue(any("ci" in call.args[0] for call in run.call_args_list))
+        self.assertTrue(tool.pm2_available())
+
+    def test_missing_pm2_never_installs_over_running_bot(self):
+        self.sources()
+        with patch.object(tool, "run", side_effect=self.fake_command), patch.object(tool, "npm_cli", return_value=Path("npm-cli.js")), patch.object(tool, "require_stopped"), patch("builtins.print"):
+            tool.prepare(self.data, Path("node"))
+        (self.repo / "node_modules/pm2/bin/pm2").unlink()
+        with patch.object(tool, "run", side_effect=self.fake_command) as run, patch.object(tool, "running", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, "仍在运行"):
+                tool.prepare(self.data, Path("node"))
+        self.assertFalse(any("ci" in call.args[0] for call in run.call_args_list))
 
     def test_pm2_does_not_fall_back_to_global(self):
         with patch.object(tool.shutil, "which", return_value="global-pm2") as which:
@@ -580,7 +1004,7 @@ class MenuAndPm2Tests(Fixture):
         which.assert_not_called()
 
 
-@unittest.skipUnless(shutil.which("node") and (ROOT / "dist/pi-command-catalog.js").is_file(), "命令检查需要 Node 和当前构建")
+@unittest.skipUnless(shutil.which("node") and (ROOT / "dist/pi-command-catalog.js").is_file() and (ROOT / "node_modules/@earendil-works/pi-coding-agent/dist/index.js").is_file(), "命令检查需要 Node、Pi SDK 和当前构建")
 class CommandCheckTests(unittest.TestCase):
     def test_commands_only_uses_isolated_profile_and_does_not_install_missing_packages(self):
         with tempfile.TemporaryDirectory() as temporary:

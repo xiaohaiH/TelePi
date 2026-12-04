@@ -1,4 +1,5 @@
 import { renderCopyableQueuePages } from "./bot/queue-copy.js";
+import { createRestartController, type RestartController } from "./bot/restart.js";
 import { createTaskNotificationControls } from "./bot/task-notification-controls.js";
 import { isAutomaticTelegramUpdate } from "./bot/authorization-events.js";
 import { shareConversationQueue, shareConversationState } from "./bot/conversation-queue.js";
@@ -153,6 +154,7 @@ function resolveImageMimeType(
 export function createBot(
 	config: TelePiConfig,
 	sessionRegistry: PiSessionRegistry,
+	restart: RestartController = createRestartController({ allowedUserIds: config.telegramAllowedUserIdSet }),
 ): Bot<Context> {
 	const bot = new Bot<Context>(config.telegramBotToken);
 	bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 10 }));
@@ -524,6 +526,9 @@ export function createBot(
 
 		await next();
 	});
+
+	// 重启是白名单内的固定运维命令, 先于会话路由注册, 不创建 SDK 会话或调用模型
+	restart.register(bot);
 
 	// 独立窗口模式中先核对关联, 防止丢失映射的旧话题被当成新模型会话
 	registerUnboundSessionWindowGuard(bot, {

@@ -4,9 +4,10 @@ export const TELEPI_BOT_COMMANDS_ZH = [
   { command: "help", description: "查看命令和使用说明" },
   { command: "commands", description: "打开 TelePi 和 Pi 命令菜单" },
   { command: "new", description: "开始新会话" },
-  { command: "retry", description: "重新执行本聊天上一条任务" },
+  { command: "retry", description: "重新执行本聊天上一条任务, 不是断点恢复" },
   { command: "handback", description: "将会话交回电脑上的 Pi CLI" },
   { command: "abort", description: "中止当前任务并清空等待文字" },
+  { command: "restart", description: "确认后重启 TelePi 服务, 不调用模型" },
   { command: "session", description: "查看当前会话详情" },
   { command: "sync", description: "确认后从原文件同步当前会话, 不改变窗口绑定" },
   { command: "sessions", description: "查看和切换会话, 可附路径或会话 ID" },
@@ -30,7 +31,7 @@ export const TELEGRAM_COMMAND_ORDER = [
   "queue", "removequeue", "clearqueue", "cancelattachments",
   "context", "compact", "tree", "branch", "fork", "clone", "label",
   "notifications", "settings", "reload", "export", "import", "changelog",
-  "start", "help",
+  "start", "help", "restart",
   "login", "logout", "trust", "share", "bug", "hotkeys", "quit",
 ] as const;
 
