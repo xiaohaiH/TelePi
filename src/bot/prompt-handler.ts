@@ -43,6 +43,7 @@ export type HandleUserPrompt = (
 ) => Promise<boolean>;
 
 interface CreatePromptHandlerOptions {
+	telegramApiRoot?: string;
 	bot: Bot<Context>;
 	toolVerbosity: ToolVerbosity;
 	editDebounceMs: number;
@@ -431,7 +432,7 @@ async function runPromptFlow(
 
 	const unsubscribe = piSession.subscribe({
 		onSendDocument: (file, signal) => createDocumentSender(
-			new TelegramFileApi(bot.token, { timeoutSeconds: 60 }), target)(file, signal),
+			new TelegramFileApi(bot.token, { timeoutSeconds: 60, apiRoot: deps.telegramApiRoot }), target)(file, signal),
 		onThinkingDelta: delta => thinking.append(delta),
 		onTextDelta: (delta) => {
 			accumulatedText += delta;

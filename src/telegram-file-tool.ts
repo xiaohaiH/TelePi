@@ -5,7 +5,6 @@ import path from "node:path";
 import { Type } from "typebox";
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-export const MAX_SEND_BYTES = 20 * 1024 * 1024;
 export interface FileSnapshot {
   filename: string;
   bytes: number;
@@ -25,7 +24,7 @@ export async function withDocumentSender<T>(
   finally { if (sender) senders.delete(sessionManager); }
 }
 
-/** 有限快照固定确认和上传的字节, 拒绝 URL、特殊文件和末级链接 */
+/** 快照固定确认和上传的字节, 拒绝 URL、特殊文件和末级链接, 大小由服务端判断 */
 export async function snapshotFile(input: string, cwd: string): Promise<FileSnapshot> {
   if (!input || /[\x00-\x1f]/.test(input) || /^[a-z][a-z0-9+.-]*:\/\//i.test(input)) {
     throw new Error("请提供本机普通文件路径, 不接受网址");
@@ -33,22 +32,20 @@ export async function snapshotFile(input: string, cwd: string): Promise<FileSnap
   const requested = path.resolve(cwd, input);
   const info = await lstat(requested);
   if (!info.isFile() || info.isSymbolicLink()) throw new Error("只能发送普通文件, 不支持链接或目录");
-  if (info.size > MAX_SEND_BYTES) throw new Error("附件超过 20 MiB 上限");
   const resolved = await realpath(requested);
   const file = await open(resolved, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = await file.stat();
-    if (!before.isFile() || before.size > MAX_SEND_BYTES || before.ino !== info.ino || before.dev !== info.dev) {
+    if (!before.isFile() || before.ino !== info.ino || before.dev !== info.dev) {
       throw new Error("文件已变化或不受支持");
     }
     const chunks: Buffer[] = [];
     let bytes = 0;
     while (true) {
-      const chunk = Buffer.alloc(Math.min(64 * 1024, MAX_SEND_BYTES + 1 - bytes));
+      const chunk = Buffer.alloc(64 * 1024);
       const read = await file.read(chunk, 0, chunk.length, null);
       if (read.bytesRead === 0) break;
       bytes += read.bytesRead;
-      if (bytes > MAX_SEND_BYTES) throw new Error("附件超过 20 MiB 上限");
       chunks.push(chunk.subarray(0, read.bytesRead));
     }
     const after = await file.stat();
@@ -68,7 +65,7 @@ export function createTelegramFileExtension() {
     pi.registerTool(defineTool({
       name: "telegram_send_file",
       label: "发送 Telegram 附件",
-      description: "仅在用户要求发送文件时使用. 将本机普通文件作为真正的 Telegram 附件发送到当前聊天/话题, 最多 20 MiB. 每次必须由用户按钮确认. 不接受聊天 ID, 不自动重试, 不应发送凭据或私钥. 只有成功结果才能声称已发送",
+      description: "仅在用户要求发送文件时使用. 将本机普通文件作为真正的 Telegram 附件发送到当前聊天/话题, 大小由 Telegram 服务端判断. 每次必须由用户按钮确认. 不接受聊天 ID, 不自动重试, 不应发送凭据或私钥. 只有成功结果才能声称已发送",
       parameters: Type.Object({ path: Type.String({ description: "待发送本机文件的绝对路径或相对当前工作目录的路径" }) }),
       async execute(_id, params, signal, _update, ctx) {
         const sender = senders.get(ctx.sessionManager);
@@ -76,7 +73,7 @@ export function createTelegramFileExtension() {
         signal?.throwIfAborted();
         let snapshot: FileSnapshot;
         try { snapshot = await snapshotFile(params.path, ctx.cwd); }
-        catch { throw new Error("无法读取附件: 请检查路径、普通文件类型和 20 MiB 上限, 未发送"); }
+        catch { throw new Error("无法读取附件: 请检查路径、普通文件类型和本机可用资源, 未发送"); }
         const approved = await ctx.ui.confirm("发送附件到当前 Telegram 聊天?",
           `${snapshot.filename}\n${snapshot.bytes} 字节\nSHA-256: ${snapshot.sha256}\n请确认这是你要求的文件, 不含凭据或私钥. 取消或超时均不发送`, { signal, timeout: 60_000 });
         if (!approved) return { content: [{ type: "text", text: "已取消或确认超时, 未发送附件" }], details: { sent: false } };

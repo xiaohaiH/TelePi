@@ -194,6 +194,20 @@ class ConfigTests(Fixture):
 
 
 class BuildTests(Fixture):
+    def test_changed_shared_defaults_rebuild_without_dependency_install(self):
+        self.sources()
+        defaults = self.repo / "src/telegram-defaults.json"
+        defaults.write_text('{"apiRoot":"http://localhost:8081"}', encoding="utf-8")
+        with patch.object(tool, "npm_cli", return_value=Path("npm-cli.js")), patch.object(tool, "require_stopped"):
+            with patch.object(tool, "run", side_effect=self.fake_command) as run, patch("builtins.print"):
+                tool.prepare(self.data, Path("node"))
+                run.reset_mock()
+                defaults.write_text('{"apiRoot":"http://localhost:8082"}', encoding="utf-8")
+                tool.prepare(self.data, Path("node"))
+        commands = [list(map(str, call.args[0])) for call in run.call_args_list]
+        self.assertFalse(any("ci" in command for command in commands))
+        self.assertTrue(any("--noEmit" in command for command in commands))
+
     def test_local_build_is_incremental_and_does_not_modify_sources(self):
         self.sources()
         before = {file: file.read_bytes() for file in self.repo.rglob('*') if file.is_file()}
@@ -332,6 +346,28 @@ class BuildTests(Fixture):
 
 
 class CloudTests(Fixture):
+    def test_default_api_root_comes_from_shared_source(self):
+        defaults = json.loads((ROOT / "src/telegram-defaults.json").read_text(encoding="utf-8"))
+        self.assertEqual(tool.telegram_api_root(), defaults["apiRoot"])
+
+    def test_custom_api_root_is_used_for_topics(self):
+        self.config("TELEGRAM_API_ROOT=http://127.0.0.1:8081/proxy/\n")
+        with patch.object(tool, "telegram_call", return_value={}) as api, patch("builtins.print"):
+            tool.topics(self.data, Path("node"), "topics-check")
+        self.assertEqual(api.call_args.args[1:], ("getMe", {}, "http://127.0.0.1:8081/proxy"))
+
+    def test_custom_api_root_is_used_for_http_request(self):
+        with patch.object(tool.urllib.request, "urlopen", side_effect=OSError("SECRET")) as request:
+            with self.assertRaises(RuntimeError):
+                tool.telegram_call("123:fake", "getMe", {}, "http://127.0.0.1:8081/proxy/")
+        self.assertEqual(request.call_args.args[0].full_url, "http://127.0.0.1:8081/proxy/bot123:fake/getMe")
+
+    def test_invalid_api_root_is_rejected_without_leaking_credentials(self):
+        for root in ("ftp://localhost", "http://user:SECRET@localhost", "http://localhost/?SECRET", "invalid SECRET"):
+            with self.subTest(root=root), self.assertRaises(ValueError) as error:
+                tool.telegram_api_root(root)
+            self.assertNotIn("SECRET", str(error.exception))
+
     def test_cancel_changes_no_cloud_or_local_config(self):
         old = self.config()
         with patch.object(tool, "require_stopped"), patch.object(tool, "telegram_call") as api:

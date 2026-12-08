@@ -3,7 +3,9 @@ import { mkdtemp, rm, writeFile, truncate, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Api } from "grammy";
-import { createTelegramFileExtension, MAX_SEND_BYTES, snapshotFile, withDocumentSender } from "../../src/telegram-file-tool.js";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { createTelegramFileExtension, snapshotFile, withDocumentSender } from "../../src/telegram-file-tool.js";
 import { createDocumentSender } from "../../src/bot/outbound-document.js";
 import { sendPrivateFile } from "../../src/send-file.js";
 
@@ -38,9 +40,15 @@ function toolAndContext() {
   it("拒绝目录", async () => { await expect(snapshotFile(directory, directory)).rejects.toThrow(); });
   it("拒绝不存在的文件", async () => { await expect(snapshotFile("missing", directory)).rejects.toThrow(); });
   it("拒绝空文件", async () => { await writeFile(filename, ""); await expect(snapshotFile(filename, directory)).rejects.toThrow(); });
-  it("拒绝超限文件", async () => {
-    await truncate(filename, MAX_SEND_BYTES + 1);
-    await expect(snapshotFile(filename, directory)).rejects.toThrow("20 MiB");
+  it("超过旧 20 MiB 上限仍可确认并提交上传", async () => {
+    const bytes = 20 * 1024 * 1024 + 1;
+    await truncate(filename, bytes);
+    const { tool, manager, ctx, confirm } = toolAndContext();
+    const sender = vi.fn().mockResolvedValue({ messageId: 42 });
+    await withDocumentSender(manager, sender, () => tool.execute("id", { path: filename }, undefined, undefined, ctx));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(sender.mock.calls[0][0].bytes).toBe(bytes);
+    expect(sender.mock.calls[0][0].data.length).toBe(bytes);
   });
   it("拒绝目录链接", async () => {
     const link = path.join(directory, "linked");
@@ -101,6 +109,25 @@ describe("当前聊天工具及确认边界", () => {
 });
 
 describe("Telegram 上传", () => {
+  it.each([
+    ["cloud", 400, "Bad Request: file is too big", "50 MB"],
+    ["local", 400, "Bad Request: file is too large", "2000 MB"],
+    ["cloud", 413, "Request Entity Too Large SECRET", "50 MB"],
+    ["local", 413, "Payload Too Large SECRET", "2000 MB"],
+  ] as const)("%s 服务端拒绝 %s 才提示大小上限", async (kind, code, description, limit) => {
+    const api = { sendDocument: vi.fn().mockRejectedValue({ error_code: code, description }) };
+    const file = await snapshotFile(filename, directory);
+    const sender = createDocumentSender(api as any, { chatId: 123 }, kind);
+    await expect(sender(file)).rejects.toThrow(limit);
+    expect(api.sendDocument).toHaveBeenCalledTimes(1);
+    try { await sender(file); } catch (error) { expect(String(error)).not.toContain("SECRET"); }
+  });
+  it("其他服务端错误不误报大小限制", async () => {
+    const api = { sendDocument: vi.fn().mockRejectedValue({ error_code: 400, description: "Bad Request: chat not found SECRET" }) };
+    const file = await snapshotFile(filename, directory);
+    await expect(createDocumentSender(api as any, { chatId: 123 })(file)).rejects.toThrow("送达状态未知");
+    expect(api.sendDocument).toHaveBeenCalledTimes(1);
+  });
   it("保留聊天和话题, 上传真实文件, 返回服务端消息 ID", async () => {
     const api = { sendDocument: vi.fn().mockResolvedValue({ message_id: 7 }) };
     const file = await snapshotFile(filename, directory);
@@ -125,7 +152,7 @@ describe("Telegram 上传", () => {
 describe("运维补发", () => {
   async function config() {
     const file = path.join(directory, "config.env");
-    await writeFile(file, "TELEGRAM_BOT_TOKEN=123:fake\nTELEGRAM_ALLOWED_USER_IDS=123,456\n");
+    await writeFile(file, "TELEGRAM_BOT_TOKEN=123:fake\nTELEGRAM_ALLOWED_USER_IDS=123,456\nTELEGRAM_API_ROOT=http://localhost:8081/proxy\n");
     return file;
   }
   it("拒绝白名单外的聊天和群聊", async () => {
@@ -135,6 +162,30 @@ describe("运维补发", () => {
   });
   it("拒绝错误哈希", async () => {
     await expect(sendPrivateFile([await config(), "123", filename, "0".repeat(64)])).rejects.toThrow("SHA-256");
+  });
+  it("补发的独立 API 使用配置根地址", async () => {
+    const urls: string[] = [];
+    const server = createServer((request, response) => {
+      urls.push(request.url ?? "");
+      request.resume();
+      request.on("end", () => {
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ ok: true, result: { message_id: 11 } }));
+      });
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const address = server.address() as { port: number };
+      const cfg = await config();
+      await writeFile(cfg, `TELEGRAM_BOT_TOKEN=123:fake\nTELEGRAM_ALLOWED_USER_IDS=123\nTELEGRAM_API_ROOT=http://127.0.0.1:${address.port}/proxy\n`);
+      const file = await snapshotFile(filename, directory);
+      expect((await sendPrivateFile([cfg, "123", filename, file.sha256])).messageId).toBe(11);
+      expect(urls).toEqual(["/proxy/bot123:fake/sendDocument"]);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
   });
   it("确认哈希后通过独立 API 发送且不轮询", async () => {
     const send = vi.spyOn(Api.prototype, "sendDocument").mockResolvedValue({ message_id: 11 } as any);

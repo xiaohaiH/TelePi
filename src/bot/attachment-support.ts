@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { Context } from "grammy";
+import { telegramFileUrl } from "../telegram-api.js";
 
 export class DocumentTooLargeError extends Error {
   constructor() {
@@ -39,13 +40,14 @@ export async function downloadDocument(
   document: TelegramDocument,
   scope: { chatId: number | string; messageThreadId?: number },
   storageRoot = path.join(homedir(), ".config", "telepi", "attachments"),
+  apiRoot?: string,
 ): Promise<SavedDocument> {
   let directory: string | undefined;
   try {
     const file = await api.getFile(document.file_id);
     if (!file.file_path) throw new Error("Invalid file");
     const signal = AbortSignal.timeout(60_000);
-    const response = await fetch(`https://api.telegram.org/file/bot${token}/${file.file_path}`, { signal });
+    const response = await fetch(telegramFileUrl(token, file.file_path, apiRoot), { signal });
     if (!response.ok || !response.body) throw new Error("Download failed");
     const scopeName = `${scope.chatId}_${scope.messageThreadId ?? 0}`.replace(/[^a-zA-Z0-9_-]/g, "_");
     const parent = path.join(storageRoot, scopeName);

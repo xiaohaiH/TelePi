@@ -7,10 +7,13 @@ import {
   resolvePathFromCwd,
 } from "./paths.js";
 
+import { resolveTelegramApiRoot } from "./telegram-api.js";
+
 export type ToolVerbosity = "all" | "summary" | "errors-only" | "none";
 
 export interface TelePiConfig {
   telegramBotToken: string;
+  telegramApiRoot?: string;
   telegramAllowedUserIds: number[];
   telegramAllowedUserIdSet: Set<number>;
   workspace: string;
@@ -51,6 +54,7 @@ export function loadConfig(): TelePiConfig {
 
   return {
     telegramBotToken,
+    telegramApiRoot: resolveTelegramApiRoot(process.env.TELEGRAM_API_ROOT),
     telegramAllowedUserIds,
     telegramAllowedUserIdSet: new Set(telegramAllowedUserIds),
     workspace,

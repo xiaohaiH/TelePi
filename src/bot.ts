@@ -157,7 +157,7 @@ export function createBot(
 	sessionRegistry: PiSessionRegistry,
 	restart: RestartController = createRestartController({ allowedUserIds: config.telegramAllowedUserIdSet }),
 ): Bot<Context> {
-	const bot = new Bot<Context>(config.telegramBotToken);
+	const bot = new Bot<Context>(config.telegramBotToken, { client: { apiRoot: config.telegramApiRoot } });
 	bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 10 }));
 
 	const chatState = createBotChatState();
@@ -601,6 +601,7 @@ export function createBot(
 	Object.assign(chatState, shareConversationState(chatState, target => resolveConversationTarget(target)));
 
 	const handleUserPrompt = createPromptHandler({
+		telegramApiRoot: config.telegramApiRoot,
 		bot,
 		toolVerbosity: config.toolVerbosity,
 		editDebounceMs: EDIT_DEBOUNCE_MS,
@@ -836,7 +837,7 @@ export function createBot(
 		refresh: (target, service) => refreshChatScopedCommands(target, service),
 		onSessionReplaced: target => { clearContextPickers(getContextKey(target)); clearContextPromptMemory(target); },
 		surfaceDiagnostics: surfaceStartupErrorDiagnostics,
-		sendFile: async (target, file) => { await createDocumentSender(new TelegramFileApi(bot.token, { timeoutSeconds: 60 }), target)(file); },
+		sendFile: async (target, file) => { await createDocumentSender(new TelegramFileApi(bot.token, { timeoutSeconds: 60, apiRoot: config.telegramApiRoot }), target)(file); },
 	});
 
 	async function runTelePiPickerCommand(
@@ -1738,7 +1739,7 @@ export function createBot(
 			const queued = attachmentInbox.enqueue({
 				target,
 				caption: ctx.message.caption,
-				save: () => downloadDocument(ctx.api, config.telegramBotToken, attachment, target),
+				save: () => downloadDocument(ctx.api, config.telegramBotToken, attachment, target, undefined, config.telegramApiRoot),
 				acknowledge: async (saved, pending) => {
 					const name = escapeHTML(saved.originalName.replace(/[\x00-\x1f\x7f-\x9f]/g, "_").slice(0, 180));
 					await safeReply(ctx, `📎 已保存: ${name} (${saved.bytes} 字节). ${pending ? "等待本批文件接收完并在会话空闲时统一核对" : "队列已取消, 文件仅保留本机"}`);
@@ -1796,6 +1797,7 @@ export function createBot(
 				config.telegramBotToken,
 				fileId,
 				{
+					apiRoot: config.telegramApiRoot,
 					fileKind: "image file",
 					tempFilePrefix: "telepi-image",
 				},
@@ -1875,6 +1877,7 @@ export function createBot(
 				ctx.api,
 				config.telegramBotToken,
 				fileId,
+				{ apiRoot: config.telegramApiRoot },
 			);
 
 			const result = await transcribeAudio(tempFilePath);

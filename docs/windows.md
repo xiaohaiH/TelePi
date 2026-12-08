@@ -225,7 +225,7 @@ $hash = (Get-FileHash -Algorithm SHA256 'D:\Builds\app.apk').Hash.ToLower()
 node dist/send-file.js "$env:USERPROFILE\.config\telepi\config.env" '你的白名单数字ID' 'D:\Builds\app.apk' $hash
 ```
 
-仅支持白名单私聊, 检查文件类型、20 MiB 上限及哈希, 不自动重试. API 成功不代表用户已下载或安装
+仅支持白名单私聊, 检查文件类型及哈希, 不在本地按大小拒绝上传, 不自动重试. 只有服务端明确拒绝文件大小时才提示上限: 官方云端 50 MB, 显式指定本地模式的发送器为 2000 MB (约 2 GB). 服务根地址通过配置文件中的 `TELEGRAM_API_ROOT` 统一指定, 默认 `https://api.telegram.org` (唯一默认值定义在 `src/telegram-defaults.json`, TypeScript 和 Python 共用, 编译时自动复制到 `dist`), 例如 `http://127.0.0.1:8081` 或带反向代理前缀的 `https://bot.example/proxy`. 不包含 `/bot<TOKEN>`, 不允许地址内凭据、查询参数或片段; 该地址会收到机器人 Token, 仅使用可信服务. 主机器人、独立附件发送、运维补发、图片/语音/附件 HTTP 下载和 Windows 会话设置检查均使用此配置, 修改后重启生效. Windows 向导不新增问题, 请手动修改仓库外的 `config.env`, 未知字段会保留. 此配置只切换地址, 不开启或识别服务端 `--local`, 当前入口仍按云端模式提示上传上限. 本次尚未支持本地模式 `getFile` 返回的绝对路径, 不会读取 API Server 的本地文件, 不应视为完整本地模式支持. 文件快照仍占用内存, 实际可发送大小也受本机资源和网络超时影响. API 成功不代表用户已下载或安装
 
 ## 安全与限制
 

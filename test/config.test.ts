@@ -23,6 +23,7 @@ describe("loadConfig", () => {
     cwdDir = process.cwd();
     process.env = { ...originalEnv, HOME: homeDir };
     delete process.env.TELEGRAM_BOT_TOKEN;
+    delete process.env.TELEGRAM_API_ROOT;
     delete process.env.TELEGRAM_ALLOWED_USER_IDS;
     delete process.env.PI_MODEL;
     delete process.env.PI_SESSION_PATH;
@@ -52,6 +53,7 @@ describe("loadConfig", () => {
 
     expect(config).toEqual({
       telegramBotToken: "bot-token",
+      telegramApiRoot: "https://api.telegram.org",
       telegramAllowedUserIds: [123, 456],
       telegramAllowedUserIdSet: new Set([123, 456]),
       workspace: cwdDir,
@@ -61,6 +63,11 @@ describe("loadConfig", () => {
       promptInboxDir: undefined,
       promptInboxIntervalMs: 60000,
     });
+  });
+
+  it("从配置文件加载自建服务根地址", () => {
+    writeFileSync(path.join(cwdDir, ".env"), "TELEGRAM_BOT_TOKEN=bot-token\nTELEGRAM_ALLOWED_USER_IDS=123\nTELEGRAM_API_ROOT=http://127.0.0.1:8081/proxy/\n");
+    expect(loadConfig().telegramApiRoot).toBe("http://127.0.0.1:8081/proxy");
   });
 
   it("throws when TELEGRAM_BOT_TOKEN is missing", () => {

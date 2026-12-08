@@ -12,6 +12,7 @@ import {
   type TelegramParseMode,
 } from "./message-rendering.js";
 import type { PiSessionContext } from "../pi-session.js";
+import { telegramFileUrl } from "../telegram-api.js";
 
 export type TextOptions = {
   parseMode?: TelegramParseMode;
@@ -134,6 +135,7 @@ export async function downloadTelegramFile(
   token: string,
   fileId: string,
   options: {
+    apiRoot?: string;
     maxFileSizeBytes?: number;
     fileKind?: string;
     tempFilePrefix?: string;
@@ -150,7 +152,7 @@ export async function downloadTelegramFile(
     throw new Error(`${label} too large (${Math.round(file.file_size / 1024 / 1024)} MB, max ${Math.round(maxFileSizeBytes / 1024 / 1024)} MB)`);
   }
 
-  const url = `https://api.telegram.org/file/bot${token}/${file.file_path}`;
+  const url = telegramFileUrl(token, file.file_path, options.apiRoot);
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`Failed to download ${options.fileKind ?? "voice file"}: ${response.status}`);

@@ -13,14 +13,16 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import urllib.parse
 import warnings
 
 
 REPO = Path(__file__).resolve().parents[2]
+DEFAULT_TELEGRAM_API_ROOT = json.loads((REPO / "src/telegram-defaults.json").read_text(encoding="utf-8"))["apiRoot"]
 DEFAULT_DATA = Path.home() / ".config" / "telepi"
 APP = "telepi"
 PM2_VERSION = "7.1.2"
-ENV_KEYS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "TELEPI_WORKSPACE", "PI_MODEL", "PI_SESSION_PATH", "TELEPI_COMPAT_SDK_ENTRY", "TELEPI_HISTORY_TOPICS", "TELEPI_PM2_MANAGED")
+ENV_KEYS = ("TELEGRAM_API_ROOT", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "TELEPI_WORKSPACE", "PI_MODEL", "PI_SESSION_PATH", "TELEPI_COMPAT_SDK_ENTRY", "TELEPI_HISTORY_TOPICS", "TELEPI_PM2_MANAGED")
 ACTIONS = ("menu", "setup", "pm2-menu", "pm2-shell", "pm2-update", "configure", "build", "check", "login", "extensions", "start", "topics-check", "topics-enable", "topics-managed", "pm2-start", "pm2-restart", "pm2-stop", "pm2-status", "pm2-logs", "pm2-kill")
 
 
@@ -302,7 +304,7 @@ def prepare(data, node):
         print("按 package-lock.json 安装依赖, 不执行依赖安装脚本")
         run([node, npm_cli(node), "ci", "--ignore-scripts", "--no-fund"], cwd=REPO)
         stamp = {"dependencies": deps_hash}
-    source_hash = file_hash([*list((REPO / "src").rglob("*.ts")), REPO / "tsconfig.json", REPO / "package.json", lock])
+    source_hash = file_hash([*list((REPO / "src").rglob("*.ts")), *list((REPO / "src").rglob("*.json")), REPO / "tsconfig.json", REPO / "package.json", lock])
     outputs = build_outputs()
     if stamp.get("source") != source_hash or outputs is None or stamp.get("outputs") != outputs:
         require_stopped(data, node)
@@ -321,6 +323,7 @@ def prepare(data, node):
 
 def validate_start(data, background=False):
     values = read_config(data)
+    telegram_api_root(values.get("TELEGRAM_API_ROOT", ""))
     validate_token(values.get("TELEGRAM_BOT_TOKEN", ""))
     validate_ids(values.get("TELEGRAM_ALLOWED_USER_IDS", ""))
     validate_workspace(values.get("TELEPI_WORKSPACE", ""))
@@ -354,11 +357,24 @@ def install_extensions(data, node):
     print("Chrome 默认授权 15 分钟且按会话生效, 本机 Pi 的授权不等于所有 Telegram 会话已授权. 完整步骤见 docs/windows.md")
 
 
-def telegram_call(token, method, arguments):
+def telegram_api_root(value=""):
+    """校验服务根地址, 不在错误中回显配置值"""
+    root = value.strip() or DEFAULT_TELEGRAM_API_ROOT
+    try:
+        url = urllib.parse.urlsplit(root)
+        if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.query or url.fragment:
+            raise ValueError()
+        url.port
+        return root.rstrip("/")
+    except ValueError:
+        raise ValueError("TELEGRAM_API_ROOT 必须是无凭据、查询参数和片段的 HTTP(S) 服务根地址") from None
+
+
+def telegram_call(token, method, arguments, api_root=""):
     """只调用固定 Telegram 配置 API, 不重试不确定的变更, 错误不能暴露 URL/令牌"""
     if method not in ("getMe", "setMySettings"):
         raise ValueError("不支持的配置 API")
-    request = urllib.request.Request("https://api.telegram.org/bot" + token + "/" + method,
+    request = urllib.request.Request(telegram_api_root(api_root) + "/bot" + token + "/" + method,
         data=json.dumps(arguments).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=25) as response:
@@ -379,8 +395,15 @@ def topics(data, node, action):
     if config_bytes(data) != before:
         raise RuntimeError("配置发生并发变化, 未请求 Telegram")
     token = validate_token(values.get("TELEGRAM_BOT_TOKEN", ""))
+    root = telegram_api_root(values.get("TELEGRAM_API_ROOT", ""))
+
+    def call(method, arguments):
+        if root == DEFAULT_TELEGRAM_API_ROOT:
+            return telegram_call(token, method, arguments)
+        return telegram_call(token, method, arguments, root)
+
     if action == "topics-check":
-        me = telegram_call(token, "getMe", {})
+        me = call("getMe", {})
         print("云端会话模式: " + str(me.get("has_topics_enabled") is True))
         print("允许用户手动新建/删除话题: " + str(me.get("allows_users_to_create_topics")))
         print("本地会话窗口配置: " + str(values.get("TELEPI_HISTORY_TOPICS") == "1"))
@@ -400,7 +423,7 @@ def topics(data, node, action):
         return
     if config_bytes(data) != before:
         raise RuntimeError("配置发生并发变化, 未请求 Telegram")
-    me = telegram_call(token, "getMe", {})
+    me = call("getMe", {})
     if not isinstance(me, dict):
         raise RuntimeError("云端机器人信息无效, 未修改设置")
     if managed_only and me.get("has_topics_enabled") is not True:
@@ -411,9 +434,9 @@ def topics(data, node, action):
     if me.get("allows_users_to_create_topics") is not False:
         changes["allows_users_to_create_topics"] = False
     if changes:
-        if telegram_call(token, "setMySettings", changes) is not True:
+        if call("setMySettings", changes) is not True:
             raise RuntimeError("云端未确认设置成功, 未修改本地配置, 请只读检查后再操作")
-        checked = telegram_call(token, "getMe", {})
+        checked = call("getMe", {})
         if not isinstance(checked, dict) or checked.get("has_topics_enabled") is not True or checked.get("allows_users_to_create_topics") is not False:
             raise RuntimeError("云端回读与目标不符, 未修改本地配置, 请人工检查")
         if any(field in me and checked.get(field) != me[field] for field in ("id", "has_topic_sidebar")):

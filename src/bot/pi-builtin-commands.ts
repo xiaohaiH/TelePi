@@ -9,7 +9,8 @@ import type { PiSessionContext, PiSessionService } from "../pi-session.js";
 import type { ExtensionDialogManager } from "./extension-dialogs.js";
 import { createTelegramUIContext } from "../telegram-ui-context.js";
 import { PI_BUILTIN_NAMES, isPiLocalOnlyCommand, PI_SESSION_REPLACING_COMMANDS, PI_SDK_ROOT } from "../pi-command-catalog.js";
-import { MAX_SEND_BYTES, snapshotFile, type FileSnapshot } from "../telegram-file-tool.js";
+import { snapshotFile, type FileSnapshot } from "../telegram-file-tool.js";
+import { UploadTooLargeError } from "./outbound-document.js";
 
 export const PI_TELEGRAM_ADAPTERS = new Set([
   "model", "thinking", "session", "new", "resume", "tree", "name", "compact", "copy", "reload",
@@ -177,9 +178,13 @@ export function createPiBuiltinCommandHandlers(deps: {
     await reply(ctx, target, `已导出到本机: ${destination}. 不覆盖已有目标文件`);
     let snapshot: FileSnapshot;
     try { snapshot = await snapshotFile(destination, service.getInfo().workspace); }
-    catch { await reply(ctx, target, `文件已保留本机, 不支持上传或超过 ${MAX_SEND_BYTES / 1024 / 1024} MiB`); return; }
+    catch { await reply(ctx, target, "文件已保留本机, 无法读取上传快照, 请检查文件类型和本机可用资源"); return; }
     if (await deps.dialogs.openConfirm(target, "发送导出文件到当前聊天?", `${snapshot.filename}\n${snapshot.bytes} 字节\nSHA-256: ${snapshot.sha256}\n请核对隐私内容, 取消则只保留本机文件`, { timeout: 60_000 })) {
-      await deps.sendFile(target, snapshot);
+      try { await deps.sendFile(target, snapshot); }
+      catch (error) {
+        await reply(ctx, target, error instanceof UploadTooLargeError ? error.message : "文件已保留本机, 上传失败或送达状态未知, 请检查当前聊天, 不要自动重发");
+        return;
+      }
       await reply(ctx, target, "导出文件已发送");
     }
   }
