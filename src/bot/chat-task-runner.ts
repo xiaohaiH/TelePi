@@ -20,6 +20,7 @@ interface RunningContext { pending: PromptTask[]; accepting: boolean }
 export function createChatTaskRunner(deps: {
   beginProcessing: (target: PiSessionContext, promptText: string) => void;
   endProcessing: (target: PiSessionContext) => void;
+  onQueueChanged?: (target: PiSessionContext, count: number) => void;
   onTaskError: (error: unknown, target: PiSessionContext, promptText: string) => void;
 }): ChatTaskRunner {
   const running = new Map<string, RunningContext>();
@@ -33,6 +34,7 @@ export function createChatTaskRunner(deps: {
     if (stopAdmission) state.accepting = false;
     const removed = state.pending.length;
     state.pending = [];
+    deps.onQueueChanged?.(target, 0);
     return removed;
   }
 
@@ -52,6 +54,7 @@ export function createChatTaskRunner(deps: {
               try { deps.onTaskError(error, target, current.promptText); } catch { /* 保留后续任务 */ }
             }
             current = state.pending.shift();
+            deps.onQueueChanged?.(target, state.pending.length);
             if (current) deps.beginProcessing(target, current.promptText);
           }
         } finally {
@@ -67,6 +70,7 @@ export function createChatTaskRunner(deps: {
       if (closed || !state?.accepting) return { status: "unavailable" };
       const id = `${generation}-${++sequence}`;
       state.pending.push({ id, promptText, task });
+      deps.onQueueChanged?.(target, state.pending.length);
       return { status: "queued", position: state.pending.length, id };
     },
     pendingCount(target) { return running.get(getPiSessionContextKey(target))?.pending.length ?? 0; },
@@ -79,6 +83,7 @@ export function createChatTaskRunner(deps: {
       const index = state.pending.findIndex(item => item.id === id);
       if (index < 0) return false;
       state.pending.splice(index, 1);
+      deps.onQueueChanged?.(target, state.pending.length);
       return true;
     },
     clearPending,

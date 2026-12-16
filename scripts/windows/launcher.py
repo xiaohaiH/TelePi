@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 import urllib.request
 import urllib.parse
 import warnings
@@ -23,7 +25,7 @@ DEFAULT_DATA = Path.home() / ".config" / "telepi"
 APP = "telepi"
 PM2_VERSION = "7.1.2"
 ENV_KEYS = ("TELEGRAM_API_ROOT", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "TELEPI_WORKSPACE", "PI_MODEL", "PI_SESSION_PATH", "TELEPI_COMPAT_SDK_ENTRY", "TELEPI_HISTORY_TOPICS", "TELEPI_PM2_MANAGED")
-ACTIONS = ("menu", "setup", "pm2-menu", "pm2-shell", "pm2-update", "configure", "build", "check", "login", "extensions", "start", "topics-check", "topics-enable", "topics-managed", "pm2-start", "pm2-restart", "pm2-stop", "pm2-status", "pm2-logs", "pm2-kill")
+ACTIONS = ("menu", "setup", "pm2-menu", "pm2-shell", "pm2-update", "configure", "build", "check", "login", "extensions", "start", "topics-check", "topics-enable", "topics-managed", "pm2-start", "pm2-restart", "pm2-stop", "pm2-status", "health-probe", "pm2-logs", "pm2-kill")
 
 
 ANSI_ENABLED = os.name != "nt"
@@ -235,7 +237,9 @@ def child_env(data, pm2=False):
         env.pop(key, None)
     if pm2:
         for key in tuple(env):
-            if key.startswith(("PM2_", "pm_")) or key in ("OVER_HOME", "NODE_OPTIONS", "NODE_APP_INSTANCE") or re.search(r"TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL", key, re.I):
+            # Windows 的环境键可能全为大写, 仍需清除父进程的 PM2 入口和工作目录
+            upper = key.upper()
+            if upper.startswith(("PM2_", "PM_")) or upper in ("OVER_HOME", "NODE_OPTIONS", "NODE_APP_INSTANCE") or re.search(r"TOKEN|SECRET|PASSWORD|API_KEY|CREDENTIAL", key, re.I):
                 env.pop(key)
         env["PM2_HOME"] = str(data.resolve() / "pm2-state")
         env["PM2_DISABLE_VERSION_CHECK"] = "true"
@@ -566,6 +570,156 @@ def pm2_app_status(data, node):
         raise RuntimeError("无法确认 TelePi 的 PM2 状态, 未启动或停止机器人, 请先查看状态和日志") from None
 
 
+def read_health(data):
+    """读取有界本机快照, 不依赖 PM2、Telegram 或模型服务"""
+    file = data / "health.json"
+    if file.is_symlink() or not file.is_file() or file.stat().st_size > 1024 * 1024:
+        raise RuntimeError("没有有效健康快照, 旧版本需构建并重启后才会产生")
+    value = json.loads(file.read_text(encoding="utf-8"))
+    if not isinstance(value, dict) or value.get("schema") != 1 or not isinstance(value.get("pid"), int) or value["pid"] <= 0:
+        raise RuntimeError("健康快照格式无效, 不能判定可用")
+    if not isinstance(value.get("heartbeatAt"), (int, float)) or not isinstance(value.get("tasks"), list):
+        raise RuntimeError("健康快照不完整, 不能判定可用")
+    return value
+
+
+def health_process_alive(pid):
+    """Windows 只查询进程, 不使用可能终止进程的 os.kill"""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False if ctypes.get_last_error() == 87 else None
+        try:
+            code = wintypes.DWORD()
+            return code.value == 259 if kernel.GetExitCodeProcess(handle, ctypes.byref(code)) else None
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return None
+
+
+def health_matches_lock(data, snapshot):
+    try:
+        file = data / "instance-lock.json"
+        if file.is_symlink() or file.stat().st_size > 4096:
+            return False
+        lock = json.loads(file.read_text(encoding="utf-8"))
+        return lock.get("pid") == snapshot["pid"] and lock.get("nonce") == snapshot.get("instance")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def health_text(value):
+    """终端不解释外部字符串中的控制字符"""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(value))[:180]
+
+
+def health_age(value):
+    return "未记录" if not isinstance(value, (int, float)) else f"{max(0, int((time.time() * 1000 - value) / 1000))} 秒前"
+
+
+PROBE_LABELS = {"ok": "本次小请求成功", "timeout": "20 秒内未完成, 不等于永久不可用", "cancelled": "已取消",
+    "busy": "仍有请求或任务运行, 未重复探测", "changed": "模型或会话变化, 未探测", "unavailable": "没有已加载模型会话",
+    "authentication": "认证或权限失败", "rate_limit": "限流或额度限制", "network": "网络失败", "provider_error": "提供方请求失败",
+    "empty_response": "未取得有效文本", "output_limit": "触及输出预算, 未证实完整回复"}
+
+
+def show_health(data):
+    try:
+        snapshot = read_health(data)
+    except (OSError, ValueError, RuntimeError):
+        print("应用健康: 未知, 没有有效快照. 旧版本请在任务结束后选择 3 编译TelePi并启动/重启")
+        return None
+    fresh = 0 <= time.time() * 1000 - snapshot["heartbeatAt"] <= 15000
+    alive = health_process_alive(snapshot["pid"])
+    matched = health_matches_lock(data, snapshot)
+    print("TelePi 应用健康 (只读, 不调用模型)")
+    print(f"进程: {snapshot['pid']}, 存活: {alive}, 与实例锁一致: {matched}")
+    print(f"阶段: {health_text(snapshot.get('state'))}, 心跳: {health_age(snapshot['heartbeatAt'])}")
+    if not fresh or alive is not True or not matched or snapshot.get("state") in ("stopped", "failed"):
+        print("警告: 心跳过期、进程退出或归属未确认, 不能以 PM2 online 判定正常")
+    tg = snapshot.get("telegram", {})
+    for key, label in (("pollOkAt", "TG 轮询成功"), ("updateAt", "TG 收到授权用户更新"), ("sendOkAt", "TG 主接口发送成功")):
+        print(f"{label}: {health_age(tg.get(key))}")
+    if not isinstance(tg.get("pollOkAt"), (int, float)) or time.time() * 1000 - tg["pollOkAt"] > 90000:
+        print("TG 轮询尚未确认或超过 90 秒没有成功记录")
+    for key in ("pollError", "sendError"):
+        if isinstance(tg.get(key), dict):
+            print(f"最近 TG 错误: {health_text(tg[key].get('code'))}, {health_age(tg[key].get('at'))}")
+    phases = {"initializing": "初始化会话", "model_wait": "等待模型/下一段输出", "model_output": "收到模型输出", "tool": "执行工具", "retry": "等待模型重试", "compacting": "压缩上下文", "sending": "发送/收尾回复", "idle": "空闲"}
+    print("模型当前可用性: 未实时验证, 最近成功只代表当时; 手机是否显示不由接口成功证明")
+    for task in sorted(snapshot["tasks"], key=lambda task: (not task.get("active"), -task.get("progressAt", 0))):
+        print(f"会话 {health_text(task.get('key'))}: {phases.get(task.get('phase'), '未知')}, 排队 {health_text(task.get('queued'))}, 阶段开始 {health_age(task.get('phaseAt'))}, 最后进展 {health_age(task.get('progressAt'))}")
+        print(f"  模型: {health_text(task.get('model', '未加载'))}, 最近完整响应 {health_age(task.get('lastModelOkAt'))}")
+        if task.get("tools"):
+            print("  工具: " + ", ".join(health_text(name) for name in task["tools"][:10]))
+        if task.get("active") and time.time() * 1000 - task.get("progressAt", 0) > 120000:
+            print("  超过 120 秒无新事件, 需留意, 不自动判定死锁或重启")
+        if isinstance(task.get("lastError"), dict):
+            print(f"  最近任务错误: {health_text(task['lastError'].get('code'))}, {health_age(task['lastError'].get('at'))}")
+    for probe in snapshot.get("probes", [])[-3:]:
+        print(f"探测 {health_text(probe.get('model'))}: {PROBE_LABELS.get(probe.get('code'), '进行中/结果未知')}, {health_age(probe.get('endedAt', probe.get('startedAt')))}")
+    return snapshot
+
+
+def request_health_probe(data):
+    """用户确认后向当前实例提交固定格式请求, 不经 Telegram, 不直接加载认证或运行模型"""
+    snapshot = show_health(data)
+    if not snapshot or snapshot.get("state") != "polling" or not health_matches_lock(data, snapshot) or health_process_alive(snapshot["pid"]) is not True or not 0 <= time.time() * 1000 - snapshot["heartbeatAt"] <= 15000:
+        raise RuntimeError("当前实例未就绪或心跳过期, 未提交收费探测")
+    tasks = [task for task in snapshot["tasks"] if task.get("model") and not task.get("active")]
+    if not tasks:
+        print("没有空闲且已加载的模型会话, 请先在目标窗口用 /session 加载会话, 或等当前任务结束")
+        return
+    for number, task in enumerate(tasks, 1):
+        print(f"{number} {health_text(task['key'])}: {health_text(task['model'])}")
+    choice = input("选择待探测会话编号, 0 取消: ").strip()
+    if choice == "0":
+        return
+    if not choice.isdecimal() or not 1 <= int(choice) <= len(tasks):
+        raise ValueError("会话编号无效, 未探测")
+    task = tasks[int(choice) - 1]
+    if not confirm("发起一次当前模型小请求? 可能计费, 不附带聊天历史、不调用工具、不自动重试"):
+        return
+    request = {"id": str(uuid.uuid4()), "instance": snapshot["instance"], "key": task["key"], "model": task["model"], "createdAt": int(time.time() * 1000)}
+    request_file = data / "health-probe-request.json"
+    descriptor, temporary = tempfile.mkstemp(prefix="health-request-", suffix=".tmp", dir=data)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            json.dump(request, file, ensure_ascii=False)
+        # 同目录硬链接是不可覆盖的原子发布, 不让服务读到半份 JSON
+        os.link(temporary, request_file)
+    except FileExistsError:
+        raise RuntimeError("已有本机探测请求待处理, 未覆盖, 请稍后查看健康状态") from None
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    print("探测请求已提交, 等待当前实例处理; 不依赖 Telegram 是否在线", flush=True)
+    deadline = time.monotonic() + 35
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        latest = read_health(data)
+        if latest.get("instance") != request["instance"]:
+            raise RuntimeError("服务实例已变化, 本次结果未知, 不自动重试")
+        result = next((probe for probe in latest.get("probes", []) if probe.get("id") == request["id"] and probe.get("endedAt")), None)
+        if result:
+            print(PROBE_LABELS.get(result.get("code"), "结果未知"))
+            print("结果仅代表本次小请求, 不保证长上下文、工具链和未来任务可用")
+            return
+    raise RuntimeError("未收到探测结果, 可能仍在执行, 请查看状态, 不要自动重复提交")
+
+
 def manage_pm2(data, node, action):
     if action in ("pm2-start", "pm2-restart", "pm2-update"):
         if not (REPO / "node_modules").is_dir():
@@ -595,7 +749,11 @@ def manage_pm2(data, node, action):
             run_pm2(data, node, ["startOrRestart", pm2_config(data, node), "--only", APP, "--update-env"])
         print(f"{operation}请求已接受, 请核对本轮就绪日志和 Telegram 实际回复")
     elif action == "pm2-status":
-        run_pm2(data, node, ["list"])
+        show_health(data)
+        try:
+            run_pm2(data, node, ["list"], timeout=10)
+        except subprocess.TimeoutExpired:
+            print("PM2 状态查询超时, 上面的独立健康快照仍可用于排查, 未执行重启")
     elif action == "pm2-logs":
         print("Ctrl+C 只退出日志查看, 不停止后台机器人")
         run_pm2(data, node, ["logs", APP, "--lines", "100"])
@@ -711,12 +869,12 @@ def topics_menu(data, node):
 def pm2_menu(data, node):
     """独立管理服务, 启动时提示并补齐依赖和构建产物"""
     actions = {"1": "pm2-restart", "2": "pm2-stop", "3": "pm2-update", "4": "pm2-logs",
-               "5": "pm2-status", "6": "build"}
+               "5": "pm2-status", "6": "build", "7": "health-probe"}
     while True:
         print(f"\nTelePi PM2 管理\n源码: {REPO}\n运行数据: {data}")
         show_options([
             "1 启动/重启", "2 停止服务", "3 编译TelePi并启动/重启",
-            "4 日志", "5 状态", "6 修复依赖/构建", "0 返回/退出",
+            "4 日志", "5 健康状态", "6 修复依赖/构建", "7 手动探测模型 (可能计费)", "0 返回/退出",
         ])
         if not (REPO / "node_modules").is_dir():
             print("尚未安装依赖, 选择 1 将自动安装并构建; 未配置时请先通过 telepi.bat 初始化")
@@ -765,6 +923,8 @@ def execute(action, data, node):
         prepare(data, node)
     elif action == "check":
         check(data, node)
+    elif action == "health-probe":
+        request_health_probe(data)
     elif action == "login":
         login(data, node)
     elif action == "extensions":

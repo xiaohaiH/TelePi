@@ -1,4 +1,6 @@
 import { renderCopyableQueuePages } from "./bot/queue-copy.js";
+import { HealthMonitor } from "./health.js";
+import { registerHealthControls } from "./bot/health-controls.js";
 import { createRestartController, type RestartController } from "./bot/restart.js";
 import { createThinkingControls } from "./bot/thinking-controls.js";
 import { createTaskNotificationControls } from "./bot/task-notification-controls.js";
@@ -156,8 +158,17 @@ export function createBot(
 	config: TelePiConfig,
 	sessionRegistry: PiSessionRegistry,
 	restart: RestartController = createRestartController({ allowedUserIds: config.telegramAllowedUserIdSet }),
+	health = new HealthMonitor(),
 ): Bot<Context> {
 	const bot = new Bot<Context>(config.telegramBotToken, { client: { apiRoot: config.telegramApiRoot } });
+	bot.api.config.use(async (previous, method, payload, signal) => {
+		health.apiStart(method);
+		try {
+			const result = await previous(method, payload, signal);
+			health.apiResult(method, result.ok ? undefined : result);
+			return result;
+		} catch (error) { health.apiResult(method, error); throw error; }
+	});
 	bot.api.config.use(autoRetry({ maxRetryAttempts: 3, maxDelaySeconds: 10 }));
 
 	const chatState = createBotChatState();
@@ -191,12 +202,16 @@ export function createBot(
 		getPiSessionContextKey(resolveConversationTarget(target) ?? target);
 	const getExistingSession = (target: PiSessionContext): PiSessionService | undefined => {
 		const source = resolveConversationTarget(target);
-		return source ? sessionRegistry.get(source) : undefined;
+		const service = source ? sessionRegistry.get(source) : undefined;
+		if (source && service?.hasActiveSession()) health.model(source, service.getInfo().model);
+		return service;
 	};
 	const getOrCreateSession = async (target: PiSessionContext): Promise<PiSessionService> => {
 		const source = resolveConversationTarget(target);
 		if (!source) throw new Error("绑定的原会话未恢复或已切换, 未创建新会话");
-		return sessionRegistry.getOrCreate(source);
+		const service = await sessionRegistry.getOrCreate(source);
+		health.model(source, service.getInfo().model);
+		return service;
 	};
 
 	const extensionDialogs = createExtensionDialogManager({
@@ -525,8 +540,11 @@ export function createBot(
 			return;
 		}
 
+		health.received();
 		await next();
 	});
+
+	const healthControls = registerHealthControls(bot, health, { getSession: getExistingSession, isBusy });
 
 	// 重启是白名单内的固定运维命令, 先于会话路由注册, 不创建 SDK 会话或调用模型
 	restart.register(bot);
@@ -581,10 +599,14 @@ export function createBot(
 	};
 
 	const chatTaskRunner = createChatTaskRunner({
-		beginProcessing: (target, promptText) =>
-			chatState.beginProcessing(target, promptText),
-		endProcessing: (target) => chatState.endProcessing(target),
+		beginProcessing: (target, promptText) => {
+			health.begin(target);
+			chatState.beginProcessing(target, promptText);
+		},
+		endProcessing: (target) => { health.end(target); chatState.endProcessing(target); },
+		onQueueChanged: (target, count) => health.queue(target, count),
 		onTaskError: (error, target, promptText) => {
+			health.fail(target, "task_error");
 			console.error(
 				"Detached prompt task failed",
 				JSON.stringify({
@@ -597,10 +619,12 @@ export function createBot(
 	});
 
 	resolveConversationTarget = target => privateHistoryTopics.resolveTarget(target);
+	health.setTargetResolver(target => resolveConversationTarget(target) ?? target);
 	Object.assign(chatTaskRunner, shareConversationQueue(chatTaskRunner, target => resolveConversationTarget(target)));
 	Object.assign(chatState, shareConversationState(chatState, target => resolveConversationTarget(target)));
 
 	const handleUserPrompt = createPromptHandler({
+		health,
 		telegramApiRoot: config.telegramApiRoot,
 		bot,
 		toolVerbosity: config.toolVerbosity,
@@ -852,6 +876,9 @@ export function createBot(
 		switch (command) {
 			case "start":
 				await handleStartCommand(ctx, target);
+				return;
+			case "health":
+				await healthControls.show(ctx, target);
 				return;
 			case "help":
 				await handleHelpCommand(ctx, target);

@@ -1,4 +1,5 @@
 import { createThinkingStream } from "./thinking-stream.js";
+import type { HealthMonitor } from "../health.js";
 import { sendTaskCompletion } from "./task-completion.js";
 import { Api as TelegramFileApi } from "grammy";
 import { createDocumentSender } from "./outbound-document.js";
@@ -43,6 +44,7 @@ export type HandleUserPrompt = (
 ) => Promise<boolean>;
 
 interface CreatePromptHandlerOptions {
+	health?: HealthMonitor;
 	telegramApiRoot?: string;
 	bot: Bot<Context>;
 	toolVerbosity: ToolVerbosity;
@@ -109,6 +111,7 @@ async function runPromptFlow(
 		return;
 	}
 
+	deps.health?.model(target, piSession.getInfo().model);
 	const slashCommands = preloadedSlashCommands;
 	if (slashCommands) {
 		void syncChatScopedCommands(target, slashCommands).catch((error) => {
@@ -431,10 +434,12 @@ async function runPromptFlow(
 	});
 
 	const unsubscribe = piSession.subscribe({
+		onHealthProgress: progress => deps.health?.progress(target, progress),
 		onSendDocument: (file, signal) => createDocumentSender(
 			new TelegramFileApi(bot.token, { timeoutSeconds: 60, apiRoot: deps.telegramApiRoot }), target)(file, signal),
-		onThinkingDelta: delta => thinking.append(delta),
+		onThinkingDelta: delta => { deps.health?.progress(target, "model_output"); thinking.append(delta); },
 		onTextDelta: (delta) => {
+			deps.health?.progress(target, "model_output");
 			accumulatedText += delta;
 			if (!responseMessageId) {
 				void ensureResponseMessage()
@@ -453,6 +458,7 @@ async function runPromptFlow(
 			scheduleFlush();
 		},
 		onToolStart: (toolName, toolCallId) => {
+			deps.health?.toolStart(target, toolCallId, toolName);
 			if (toolVerbosity === "summary") {
 				toolCounts.set(toolName, (toolCounts.get(toolName) ?? 0) + 1);
 				return;
@@ -505,6 +511,7 @@ async function runPromptFlow(
 			});
 		},
 		onToolUpdate: (toolCallId, partialResult) => {
+			deps.health?.toolUpdate(target);
 			if (toolVerbosity === "none" || toolVerbosity === "summary") {
 				return;
 			}
@@ -521,6 +528,7 @@ async function runPromptFlow(
 			);
 		},
 		onToolEnd: (toolCallId, isError) => {
+			deps.health?.toolEnd(target, toolCallId, isError);
 			if (toolVerbosity === "none" || toolVerbosity === "summary") {
 				return;
 			}
@@ -573,10 +581,12 @@ async function runPromptFlow(
 			});
 		},
 		onTaskSettled: (outcome) => {
+			if (outcome.aborted || outcome.failed) deps.health?.fail(target, outcome.aborted ? "cancelled" : "model_error");
 			taskCompleted = !outcome.aborted && !outcome.failed;
 			completionReply = outcome.reply;
 		},
 		onAgentEnd: () => {
+			deps.health?.phase(target, "sending");
 			void finalizeResponse().catch((error) => {
 				console.error("Failed to finalize Telegram response message", error);
 			});
@@ -584,6 +594,7 @@ async function runPromptFlow(
 	});
 
 	try {
+		deps.health?.phase(target, "model_wait");
 		if (images && images.length > 0) {
 			await piSession.prompt(userText, images);
 		} else {
@@ -598,6 +609,7 @@ async function runPromptFlow(
 			}
 		}
 	} catch (error) {
+		deps.health?.fail(target, "task_error");
 		const errorAfterFinalization = finalized;
 		finalized = true;
 		stopTyping();

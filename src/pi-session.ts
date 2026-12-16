@@ -1,5 +1,7 @@
 import { createTelegramFileExtension, withDocumentSender, type DocumentSender } from "./telegram-file-tool.js";
 import { existsSync } from "node:fs";
+import type { HealthProgress, ProbeCode } from "./health.js";
+import { probeModel } from "./model-probe.js";
 import path from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
@@ -59,6 +61,7 @@ const TELEPI_LAUNCHD_LABEL = "com.telepi";
 const TELEPI_SELF_MANAGEMENT_ERROR = `Blocked TelePi self-management command. launchctl commands targeting ${TELEPI_LAUNCHD_LABEL} cannot run from inside a TelePi session. Manage the launchd service from a separate shell instead.`;
 
 export interface PiSessionCallbacks {
+	onHealthProgress?: (progress: HealthProgress) => void;
 	onTextDelta: (delta: string) => void;
 	onThinkingDelta?: (delta: string) => void;
 	onToolStart: (toolName: string, toolCallId: string) => void;
@@ -643,7 +646,20 @@ export function subscribeToSession(
 	let lastAssistantText: string | undefined;
 	return session.subscribe((event) => {
 		switch (event.type) {
+			case "agent_start":
+			case "turn_start":
+			case "auto_retry_end":
+			case "compaction_end":
+				callbacks.onHealthProgress?.("model_wait");
+				break;
+			case "auto_retry_start":
+				callbacks.onHealthProgress?.("retry");
+				break;
+			case "compaction_start":
+				callbacks.onHealthProgress?.("compacting");
+				break;
 			case "message_update":
+				callbacks.onHealthProgress?.("model_output");
 				if (event.assistantMessageEvent.type === "text_delta") {
 					callbacks.onTextDelta(event.assistantMessageEvent.delta);
 				} else if (event.assistantMessageEvent.type === "thinking_delta") {
@@ -665,6 +681,11 @@ export function subscribeToSession(
 			case "message_end":
 				if (event.message.role === "assistant") {
 					lastAssistantFailed = event.message.stopReason === "error" || event.message.stopReason === "aborted";
+					if (lastAssistantFailed) callbacks.onHealthProgress?.("model_error");
+					else if ((event.message.stopReason === "stop" || event.message.stopReason === "toolUse")
+						&& event.message.content?.some(part => part.type === "toolCall" || (part.type === "text" && part.text.trim()))) {
+						callbacks.onHealthProgress?.("model_ok");
+					}
 					lastAssistantText = event.message.content?.filter(part => part.type === "text").map(part => part.text).join("");
 				}
 				break;
@@ -824,6 +845,15 @@ export class PiSessionService {
 			return;
 		}
 		await this.handle.runtime.session.abort();
+	}
+
+	/** 手动小请求与真实会话分离, 不写入 SessionManager 或调用工具 */
+	async probeModel(signal: AbortSignal): Promise<ProbeCode> {
+		const handle = this.handle;
+		const model = handle?.runtime.session.model;
+		if (!handle || !model) return "unavailable";
+		if (this.isStreaming()) return "busy";
+		return probeModel(handle.runtime.services.modelRuntime, model, signal);
 	}
 
 	getContextUsage(): ContextUsage | undefined {

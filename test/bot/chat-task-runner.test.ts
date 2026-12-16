@@ -76,6 +76,25 @@ describe("chat task runner", () => {
     expect(runner.tryStartPrompt(ROOT_CONTEXT, "retry", vi.fn().mockResolvedValue(undefined))).toBe("started");
   });
 
+  it("健康观察器跟踪入队、移除、清空和出队, 不读取任务正文", async () => {
+    const changed = vi.fn();
+    let finish!: () => void;
+    const runner = createChatTaskRunner({ beginProcessing: vi.fn(), endProcessing: vi.fn(), onTaskError: vi.fn(), onQueueChanged: changed });
+    runner.tryStartPrompt(ROOT_CONTEXT, "当前任务", () => new Promise(resolve => { finish = resolve; }));
+    const first = runner.enqueuePrompt(ROOT_CONTEXT, "等待一", async () => {});
+    runner.enqueuePrompt(ROOT_CONTEXT, "等待二", async () => {});
+    expect(changed.mock.calls.map(call => call[1])).toEqual([1, 2]);
+    if (first.status === "queued") runner.removePending(ROOT_CONTEXT, first.id);
+    runner.clearPending(ROOT_CONTEXT);
+    expect(changed.mock.calls.map(call => call[1])).toEqual([1, 2, 1, 0]);
+    const queued = vi.fn(async () => {});
+    runner.enqueuePrompt(ROOT_CONTEXT, "等待三", queued);
+    finish(); await flushMicrotasks(); await flushMicrotasks();
+    expect(queued).toHaveBeenCalledTimes(1);
+    expect(changed).toHaveBeenLastCalledWith(ROOT_CONTEXT, 0);
+    expect(changed.mock.calls.every(call => call.length === 2)).toBe(true);
+  });
+
   it("keeps topic threads independent within the same chat", async () => {
     const runner = createChatTaskRunner({
       beginProcessing: vi.fn(),

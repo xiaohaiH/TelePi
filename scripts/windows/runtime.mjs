@@ -48,6 +48,7 @@ try { writeFileSync(descriptor, JSON.stringify(own)); } finally { closeSync(desc
 process.on("exit", () => { try { clear(own); } catch { /* 清理失败保留锁, 后续启动须核对进程 */ } });
 for (const key of ["TELEGRAM_API_ROOT", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS", "TELEPI_WORKSPACE", "PI_MODEL", "PI_SESSION_PATH", "TELEPI_COMPAT_SDK_ENTRY", "TELEPI_HISTORY_TOPICS"]) delete process.env[key];
 process.env.TELEPI_CONFIG = config;
+process.env.TELEPI_INSTANCE_NONCE = own.nonce;
 process.chdir(data);
 const { startBot } = await import("../../dist/index.js");
 await startBot();

@@ -1,4 +1,5 @@
 import { createBot, registerCommands } from "./bot.js";
+import { HealthMonitor, healthDirectory } from "./health.js";
 import { loadConfig } from "./config.js";
 import { isEntrypoint } from "./entrypoint.js";
 import { configureHttpRuntime } from "./http-runtime.js";
@@ -10,6 +11,8 @@ const RESTART_DELAY_MS = 3000;
 
 export async function startBot(): Promise<void> {
   configureHttpRuntime();
+  const health = new HealthMonitor(healthDirectory());
+  await health.start();
 
   let sessionRegistry: PiSessionRegistry | undefined;
   let bot: ReturnType<typeof createBot> | undefined;
@@ -30,7 +33,7 @@ export async function startBot(): Promise<void> {
         }, 100);
       },
     });
-    bot = createBot(config, sessionRegistry, restart);
+    bot = createBot(config, sessionRegistry, restart, health);
     await registerCommands(bot, config.telegramAllowedUserIds);
 
     console.log("TelePi running");
@@ -39,6 +42,8 @@ export async function startBot(): Promise<void> {
       console.log(`Bootstrap session: ${config.piSessionPath}`);
     }
   } catch (error) {
+    health.setState("failed");
+    await health.close();
     sessionRegistry?.dispose();
     throw error;
   }
@@ -53,6 +58,7 @@ export async function startBot(): Promise<void> {
       return;
     }
     shuttingDown = true;
+    health.setState("stopping");
 
     console.log(`Received ${signal}, shutting down TelePi...`);
     bot?.stop();
@@ -71,6 +77,7 @@ export async function startBot(): Promise<void> {
       await bot!.start({
         drop_pending_updates: true,
         onStart: async () => {
+          health.setState("polling");
           restartAttempts = 0;
           await restart.notifyReady(bot!.api, bot!.botInfo.id);
         },
@@ -91,6 +98,7 @@ export async function startBot(): Promise<void> {
         return startPolling();
       }
 
+      health.setState("failed");
       disposeSessions();
       throw error;
     }
@@ -102,6 +110,7 @@ export async function startBot(): Promise<void> {
     if (!shuttingDown) {
       disposeSessions();
     }
+    await health.close();
   }
 }
 

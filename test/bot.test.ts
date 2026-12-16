@@ -999,6 +999,16 @@ describe("createBot", () => {
 		expect(api.sendMessage.mock.calls[0]?.[1]).toContain("Session ID");
 	});
 
+	it("handles /health before session routing without prompting or creating a model session", async () => {
+		const { bot, api, registry, pi } = setupBot();
+		const before = registry.registry.getOrCreate.mock.calls.length;
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/health", chat: { id: ALLOWED_USER_ID, type: "private" }, message_thread_id: 909 } }));
+		expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("模型当前可用性: 未实时验证");
+		expect(api.sendMessage.mock.calls.at(-1)?.[2]?.message_thread_id).toBe(909);
+		expect(registry.registry.getOrCreate.mock.calls.length).toBe(before);
+		expect(pi.service.prompt).not.toHaveBeenCalled();
+	});
+
 	it("handles /help and /retry flows", async () => {
 		const { bot, pi, api } = setupBot();
 
