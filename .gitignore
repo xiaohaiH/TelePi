@@ -29,6 +29,9 @@ workspace/
 .pi/
 .tg/
 
+# 代码生成辅助测试和实施计划仅在本地保留
+.local/
+
 # 本地备份、缓存和测试输出
 *.bak
 __pycache__/
