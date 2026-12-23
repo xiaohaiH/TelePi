@@ -38,7 +38,7 @@ Keep secrets in `.env`; never commit bot tokens or Pi auth files. `TELEGRAM_ALLO
 - 不把模拟 API、编译或进程 online 当成 Telegram 手机端验证, 记录本次真实执行结果
 - 用户未明确要求提交时不自行 commit, 用户禁止推送时不得 push, 不改远程配置、不清理用户改动
 - 为生成代码而写的 `test` 文件或计划, 不应该纳入 .git 中, 只有是功能/流程的测试或文档才需要保留; 临时辅助测试放在 `.local/tests/`, 实施计划放在 `.local/plans/`, 两者均不纳入 Git 或 Docker 构建上下文
-- 同目录下的 `pi-notify` `pi-ask-user` 应统一一个版本
+- 本项目 TelePi 与同目录下的 `pi-notify`、`pi-ask-user` 必须统一版本号. 任一项目升级发布时, 三个项目一起升级并发布, 需求整理和发布计划必须同时列出三个包. 执行前明确确认共同版本、registry 和三个目标包名: `@xiaohaih/telepi`、`@xiaohaih/pi-notify`、`@xiaohaih/pi-ask-user`. 分别遵守各仓库规范并验证测试、打包清单及凭据排除情况; 联动发布不等于授权 Git 提交、推送或 GitHub Release
 
 ## 发布边界
 

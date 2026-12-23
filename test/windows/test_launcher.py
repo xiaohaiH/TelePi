@@ -113,7 +113,7 @@ class InputTests(Fixture):
         self.assertEqual(lock["packages"][""].get("optionalDependencies"), package.get("optionalDependencies"))
         self.assertFalse(package.get("private", False))
         self.assertEqual(package["publishConfig"]["access"], "public")
-        self.assertEqual(package["files"], ["dist", "extensions", "launchd", ".env.example", "README.md", "docs/windows.md", "docs/pi-commands.md", "LICENSE"])
+        self.assertEqual(package["files"], ["dist", "extensions", "launchd", ".env.example", "README.md", "CHANGELOG.md", "docs/windows.md", "docs/pi-commands.md", "LICENSE"])
 
     def test_no_retired_commands(self):
         for command in ("install", "attachments", "history", "topic-routing", "helpers"):

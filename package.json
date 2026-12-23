@@ -1,6 +1,6 @@
 {
     "name": "@xiaohaih/telepi",
-    "version": "0.1.4",
+    "version": "0.1.5",
     "description": "Telegram bridge for Pi, with source-managed Windows deployment",
     "license": "MIT",
     "repository": {
@@ -37,6 +37,7 @@
         "launchd",
         ".env.example",
         "README.md",
+        "CHANGELOG.md",
         "docs/windows.md",
         "docs/pi-commands.md",
         "LICENSE"
