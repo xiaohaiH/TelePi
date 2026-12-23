@@ -333,9 +333,9 @@ describe("bot slash-command helpers", () => {
 		] as SlashCommandInfo[]);
 		expect(commands.map(item => item.command)).toEqual([
 			"sessions", "new", "history", "session", "name", "resume", "sync", "handback",
-			"abort", "retry", "queue", "removequeue", "clearqueue", "cancelattachments",
+			"abort", "retry", "queue", "dequeue", "clear_queue", "cancel_files",
 			"model", "thinking", "context", "compact", "scoped_models",
-			"thoughts", "quote", "notifications", "copy", "tree", "branch", "fork", "clone", "label",
+			"thoughts", "quote", "notify", "copy", "tree", "branch", "fork", "clone", "label",
 			"settings", "reload", "export", "import", "health", "restart", "changelog", "help", "commands", "start",
 			"login", "logout", "trust", "share", "bug", "hotkeys", "quit",
 			"z_custom", "a_custom",

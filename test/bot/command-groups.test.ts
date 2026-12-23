@@ -70,10 +70,25 @@ describe("命令菜单分类与中文描述", () => {
   it("命令帮助保留完整参数、默认值和风险, HTML 对参数进行转义", () => {
     const plain = renderCommandHelp();
     const html = renderCommandHelp(true);
-    for (const usage of ["/sessions --search <关键词>", "/sessions --repair", "/new [--workspace]", "/history [页码]", "/label clear <节点ID>", "/scoped_models [范围模式]", "/thoughts [s|status|on|off]", "/quote [s|status|on|off]", "/removequeue <任务ID>"]) expect(plain).toContain(usage);
+    for (const usage of ["/sessions --search <关键词>", "/sessions --repair", "/new [--workspace]", "/history [页码]", "/label clear <节点ID>", "/scoped_models [范围模式]", "/thoughts [s|status|on|off]", "/quote [s|status|on|off]", "/dequeue <任务ID>"]) expect(plain).toContain(usage);
     for (const text of ["不是断点恢复", "默认开启", "可能产生模型费用", "保存前确认"]) expect(plain).toContain(text);
     expect(html).toContain("<code>/sessions --search &lt;关键词&gt;</code>");
     expect(html).not.toContain("/scoped-models");
+  });
+
+  it("精简入口同时更新菜单、选择器和帮助, 不保留旧命令别名", () => {
+    const native = buildChatScopedCommands([]);
+    const picker = buildCommandPickerEntries([]);
+    for (const [current, previous] of [["cancel_files", "cancelattachments"], ["notify", "notifications"], ["dequeue", "removequeue"], ["clear_queue", "clearqueue"]]) {
+      expect(native.filter(entry => entry.command === current)).toHaveLength(1);
+      expect(picker.filter(entry => entry.commandText === `/${current}`)).toHaveLength(1);
+      expect(renderCommandHelp()).toContain(`/${current}`);
+      expect(TELEPI_LOCAL_COMMAND_NAMES.has(current)).toBe(true);
+      expect(TELEPI_LOCAL_COMMAND_NAMES.has(previous)).toBe(false);
+      expect(native.some(entry => entry.command === previous)).toBe(false);
+      expect(picker.some(entry => entry.commandText === `/${previous}`)).toBe(false);
+      expect(renderCommandHelp()).not.toContain(`/${previous}`);
+    }
   });
 
 });

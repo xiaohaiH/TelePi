@@ -14,7 +14,7 @@ export function renderQueuePages(messages: readonly PendingPrompt[]): string[] {
     lines.push("", `${index + 1}. 任务ID: ${item.id}`, item.text);
   });
   if (!messages.length) lines.push("", "暂无等待文字消息");
-  lines.push("", "移除指定任务: /removequeue 任务ID", "清空全部等待文字: /clearqueue");
+  lines.push("", "移除指定任务: /dequeue 任务ID", "清空全部等待文字: /clear_queue");
   const pages: string[] = [];
   let page = "";
   for (const character of lines.join("\n")) {

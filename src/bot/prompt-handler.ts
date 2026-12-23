@@ -672,7 +672,7 @@ export function createPromptHandler(
 					runPromptFlow(promptFlowDeps, ctx, target, userText, preloadedSlashCommands)));
 				if (queued.status === "queued") {
 					// telepi-windows-queue-copy-actions-v4: 直接显示完整命令供复制, 不单独显示裸 ID 或附加按钮
-					await safeReply(ctx, `消息已排队, 移除任务: <code>/removequeue ${queued.id}</code>, 当前等待位置 ${queued.position}. 当前任务结束后按顺序处理. /queue 查看队列, /clearqueue 清空等待消息`);
+					await safeReply(ctx, `消息已排队, 移除任务: <code>/dequeue ${queued.id}</code>, 当前等待位置 ${queued.position}. 当前任务结束后按顺序处理. /queue 查看队列, /clear_queue 清空等待消息`);
 					return true;
 				}
 			}

@@ -104,7 +104,7 @@ describe("会话模式下完整机器人消息路由", () => {
       expect(f.sent.filter(v => v.method === "createForumTopic")).toHaveLength(enabled ? 1 : 0);
     });
   }
-  it.each(["继续旧任务", "/new", "/switch previous", "/notifications", "/model", "/sessions@other_bot"])("未绑定窗口输入 %s 只提示, 不创建模型会话或改设置", async text => {
+  it.each(["继续旧任务", "/new", "/switch previous", "/notify", "/model", "/sessions@other_bot"])("未绑定窗口输入 %s 只提示, 不创建模型会话或改设置", async text => {
     const f = setup(true);
     await f.bot.handleUpdate(f.update(text, 99));
     expect(f.registry.getOrCreate).not.toHaveBeenCalled();

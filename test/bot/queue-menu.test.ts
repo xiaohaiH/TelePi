@@ -79,7 +79,7 @@ describe("队列列表与稳定任务移除", () => {
 describe("中文命令菜单", () => {
   it("所有本地命令说明为中文且包含队列和附件管理命令", () => {
     const names = TELEPI_BOT_COMMANDS_ZH.map(item => item.command);
-    for (const name of ["queue", "clearqueue", "removequeue", "cancelattachments"]) expect(names).toContain(name);
+    for (const name of ["queue", "clear_queue", "dequeue", "cancel_files"]) expect(names).toContain(name);
     expect(new Set(names).size).toBe(names.length);
     for (const item of TELEPI_BOT_COMMANDS_ZH) {
       expect(item.command).toMatch(/^[a-z0-9_]{1,32}$/); expect(item.description).toMatch(/[\u3400-\u9fff]/);
@@ -92,8 +92,8 @@ describe("中文命令菜单", () => {
     expect(localizePiCommandDescription("custom", "已有中文说明")).toBe("🧩 已有中文说明");
   });
   it("聊天作用域菜单保留本地队列命令, 不被同名扩展覆盖", () => {
-    const result = buildChatScopedCommands([{ name: "removequeue", description: "custom", source: "extension" }, { name: "custom", description: "English description", source: "extension" }] as any);
-    expect(result.filter(item => item.command === "removequeue")).toHaveLength(1);
+    const result = buildChatScopedCommands([{ name: "dequeue", description: "custom", source: "extension" }, { name: "custom", description: "English description", source: "extension" }] as any);
+    expect(result.filter(item => item.command === "dequeue")).toHaveLength(1);
     expect(result.find(item => item.command === "custom")?.description).toContain("🧩 运行扩展命令");
   });
   it("命令面板标题、筛选和提示中文化", () => {

@@ -27,12 +27,12 @@ export function renderCopyableQueuePages(messages: readonly PendingPrompt[]): Co
   messages.forEach((task, index) => {
     if (isQueueTaskId(task.id) && task.id.length <= 256) {
       // telepi-queue-copy-actions-v4: ID 相关位置直接显示完整操作, 不再分开 ID 与命令
-      command(`\n\n${index + 1}. 移除任务: `, `/removequeue ${task.id}`);
+      command(`\n\n${index + 1}. 移除任务: `, `/dequeue ${task.id}`);
     } else append(`\n\n${index + 1}. 任务ID(无效, 不生成移除命令): ${task.id}`);
     append("\n" + task.text);
   });
   if (!messages.length) append("\n\n暂无等待文字消息");
-  append("\n\n查看最新队列: /queue\n清空全部等待文字: /clearqueue");
+  append("\n\n查看最新队列: /queue\n清空全部等待文字: /clear_queue");
   flush();
   return pages.map((page, index) => {
     const prefix = `文字等待队列 (${index + 1}/${pages.length})\n`;

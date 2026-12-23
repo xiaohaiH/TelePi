@@ -27,7 +27,7 @@ export function createTaskNotificationControls(
       await bot.api.sendMessage(chatId, "无法读取通知设置, 未改变开关, 请检查本机设置文件");
     }
   };
-  bot.command("notifications", async ctx => {
+  bot.command("notify", async ctx => {
     const target = getTelegramTarget(ctx);
     if (target) await showPanel(target.chatId, resolveSession(target));
   });

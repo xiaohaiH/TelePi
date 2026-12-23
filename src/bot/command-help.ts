@@ -21,9 +21,9 @@ const HELP_SECTIONS = [
     "/abort — 中止任务并清空等待文字",
     "/retry — 重新执行上一条任务, 不是断点恢复",
     "/queue — 查看等待任务全文和 ID",
-    "/removequeue <任务ID> — 移除指定等待任务",
-    "/clearqueue — 清空等待文字, 当前任务继续",
-    "/cancelattachments — 取消等待附件, 已保存文件保留",
+    "/dequeue <任务ID> — 移除指定等待任务",
+    "/clear_queue — 清空等待文字, 当前任务继续",
+    "/cancel_files — 取消等待附件, 已保存文件保留",
   ] },
   { title: "🧠 模型", lines: [
     "/model [provider/model 或查询] — 无参数选择模型, 唯一精确匹配时切换, 否则筛选",
@@ -35,7 +35,7 @@ const HELP_SECTIONS = [
   { title: "👁 显示", lines: [
     "/thoughts [s|status|on|off] — 无参数切换思考显示, s/status 查询, on/off 设置, 默认开启",
     "/quote [s|status|on|off] — 无参数切换引用回复, s/status 查询, on/off 设置, 默认开启",
-    "/notifications — 按钮设置聊天默认通知及当前会话覆盖, 会话可跟随默认",
+    "/notify — 按钮设置聊天默认通知及当前会话覆盖, 会话可跟随默认",
     "/copy — 重发上一条助手回复",
   ] },
   { title: "🌳 分支", lines: [

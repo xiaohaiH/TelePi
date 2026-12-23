@@ -21,6 +21,6 @@ export function notificationKeyboard(state: NotificationState, key: string | und
 
 export function notificationPanelText(state: NotificationState, hasSession: boolean): string {
   return `全局通知: ${state.global ? "开启" : "关闭"} (默认开启)\n` +
-    (hasSession ? `本会话通知: ${state.session === undefined ? "跟随全局 (默认)" : state.session ? "开启 (覆盖全局)" : "关闭 (覆盖全局)"}\n当前会话: ${state.effective ? "发送通知" : "不发送通知"}\n` : "未选择已加载会话, 可在任务会话使用 /notifications 设置该会话\n") +
+    (hasSession ? `本会话通知: ${state.session === undefined ? "跟随全局 (默认)" : state.session ? "开启 (覆盖全局)" : "关闭 (覆盖全局)"}\n当前会话: ${state.effective ? "发送通知" : "不发送通知"}\n` : "未选择已加载会话, 可在任务会话使用 /notify 设置该会话\n") +
     "会话默认 undefined, 跟随全局; 会话设置 true/false 时覆盖全局. 点击跟随全局可清除覆盖";
 }

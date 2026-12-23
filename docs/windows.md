@@ -65,12 +65,17 @@ API Key 请按 Pi 支持的方式保存, 或配置在仓库外的 `config.env`. 
 - 原 `/scoped-models` 手动入口保留, `/commands` 只展示 `/scoped_models`, 不重复列出; 其他含 `-` 或 `:` 的扩展名不自动映射
 - 分组不删除已有功能或改变权限, `/switch` 继续作为隐藏切换别名; 更新后需重新启动 TelePi 注册新菜单, 客户端旧列表可能需要关闭再打开
 
+命令分组验证: `npm run build`、`npm test -- --maxWorkers=2` 和 `npm run test:coverage -- --maxWorkers=1` 通过, 901 项通过、3 项跳过, 行覆盖率 89.05%; Windows unittest 131 项通过. 模拟测试覆盖两类菜单排序、动态图标、单空格短文案、范围入口映射、机器人用户名后缀及确认前不保存. 本轮未重启机器人, 未进行 Telegram 手机端或真实模型验证
 
 - `/resume` 与 `/sessions` 共用选择器; `/new` 在当前目录新建, `/new --workspace` 选择目录
+- `/cancel_files` 取消本聊天/话题的等待附件, `/dequeue 任务ID` 移除指定等待文字, `/clear_queue` 清空等待文字但不终止当前任务, `/notify` 打开通知设置面板
+- 这四个入口直接替换原长名称, 不保留旧命令别名; 队列回执和可复制命令使用新名称, 通知偏好仍使用原设置文件, 不重置已有设置
 - `/retry` 会重新提交上一条任务, 不是断点恢复, 可能重复操作并产生费用
 - `/compact` 可能请求模型摘要; `/reload` 可能安装缺失依赖, 均需注意相应确认
 - `/sync` 经确认重新读取当前会话文件, 不改变窗口绑定; 使用前先退出其他正在写同一文件的 Pi 实例
 - 登录、项目授权和敏感分享引导本机处理, 不在聊天中收 Token
+
+精简命令验证: `npm run build` 和 `npm test -- --maxWorkers=2` 通过, 906 项通过、3 项跳过; Windows unittest 131 项通过. 覆盖四个新命令的直接输入和菜单执行、队列可复制实体、新旧名称注册边界及通知偏好保留. 本轮未重启机器人, 未进行 Telegram 手机端验证
 
 扩展菜单可经确认安装 Figma 和 Chrome 扩展, 可能执行安装脚本并修改共享 Pi 配置. 安装后会显示以下授权步骤. 在需要使用的 Pi 或 Telegram 会话执行 `/reload` 即可加载, 无需重启整个 TelePi; 其他已打开的会话需分别执行 `/reload`
 
@@ -194,6 +199,8 @@ Telegram `/health` 仍依赖机器人能接收更新, 整个进程阻塞时应�
 - `/thinking` 仍只调整模型思考级别; `edit README.md`、`$ python ...` 是工具执行信息, 不属于思考内容
 - 设置文件读取异常时不展示思考; 思考内容可能含敏感信息, 请仅在可信聊天开启
 
+`/thoughts` 替换验证: `npm run build` 和 `npm test -- --maxWorkers=2` 通过, 893 项通过、3 项跳过; Windows unittest 131 项通过. 覆盖无参数切换、状态查询只读、on/off 幂等、无效参数、菜单入口及旧命令不再识别. 本轮未重启机器人, 未进行 Telegram 手机端验证
+
 按钮交互验证: `npm run build` 通过, `npm test -- --maxWorkers=2` 834 项通过、3 项跳过, Windows unittest 114 项通过. 未进行 Telegram 手机端验证, 未重启运行中的机器人
 
 思考流式首轮验证: `npm run build` 通过, `npm test` 833 项通过、3 项跳过, Windows unittest 114 项通过. 覆盖率首轮触发已有 prompt-inbox 的 25ms 等待断言失败, 使用 `npm run test:coverage -- --maxWorkers=2` 重跑通过, 行覆盖率 88.61%. 未进行 Telegram 手机端或真实模型接口验证, 未重启运行中的机器人
@@ -209,13 +216,21 @@ Telegram `/health` 仍依赖机器人能接收更新, 整个进程阻塞时应�
 - 按钮操作仅在原机器人消息保留用户引用时沿用该来源; 跨聊天、跨话题预览、跨话题发到主聊天的通知、重启后回执及没有来源消息的后台任务不强行添加引用
 - 原消息已删除时允许无引用发送, 不为补引用重复发送; 设置读取异常时关闭引用
 
+首次实现验证: `npm run build` 通过; `npm run test:coverage -- --maxWorkers=1` 888 项通过、3 项跳过, 行覆盖率 88.95%; Windows unittest 131 项通过. 覆盖率双并发首轮有一项既有 Pi 设置测试超时, 单并发重跑全部通过. 引用、分段、排队和 SDK 回调使用模拟 Telegram API 验证, 未进行 Telegram 手机端验证, 未重启运行中的机器人
+
+默认开启调整验证: `npm run build` 和 `npm test -- --maxWorkers=2` 通过, 888 项通过、3 项跳过; Windows unittest 131 项通过. 包含默认开启和显式关闭后重建仍保留关闭的模拟测试, 本轮未重启机器人, 未进行 Telegram 手机端验证
+
+裸命令切换调整验证: `npm run build` 和 `npm test -- --maxWorkers=2` 通过, 891 项通过、3 项跳过; Windows unittest 131 项通过. 覆盖连续切换、状态别名只读、显式参数幂等、无效参数不写入、损坏设置和菜单入口. 本轮未重启机器人, 未进行 Telegram 手机端验证
+
+精简参数验证: 移除 `/quote true` 和 `/quote false`, 两者现在提示用法且不改变设置. `npm run build` 和 `npm test -- --maxWorkers=2` 通过, 891 项通过、3 项跳过; Windows unittest 131 项通过. 本轮未重启机器人, 未进行 Telegram 手机端验证
+
 ## 完成通知
 
-Telegram `/notifications` 控制全局默认和会话级通知. 正常完成且最终正文送达后, TelePi 向主聊天发送提醒; 中断、模型错误或正文未送达时不报完成
+Telegram `/notify` 控制全局默认和会话级通知. 正常完成且最终正文送达后, TelePi 向主聊天发送提醒; 中断、模型错误或正文未送达时不报完成
 
 桌面通知由可选扩展 `@xiaohaih/pi-notify` 提供, 与 Telegram 通知独立, 不由 `pi-ask-user` 提供. 在 TelePi 使用的同一用户和 Pi 配置环境安装后重启 TelePi, Pi 终端可用 `/reload` 加载并通过 `/notify-demo` 检查横幅
 
-桌面通知显示在运行 TelePi 的电脑, 不等待 Telegram 正文送达, 关闭 `/notifications` 也不会关闭它. 不需要时禁用或移除该扩展
+桌面通知显示在运行 TelePi 的电脑, 不等待 Telegram 正文送达, 关闭 `/notify` 也不会关闭它. 不需要时禁用或移除该扩展
 
 Windows 需已登录的交互桌面, Linux 需 `notify-send` 和桌面会话, macOS 使用 `osascript`. 系统权限、勿扰、锁屏、SSH 或服务环境可能影响显示. 通知摘要可能出现在锁屏, 且不支持点击打开会话
 
@@ -284,3 +299,4 @@ node dist/send-file.js "$env:USERPROFILE\.config\telepi\config.env" '你的白�
 - 接收附件仍受 Telegram Bot API 下载限制, 不自动解压、安装或执行
 - 语音需要另行配置模型、ffmpeg 或转写认证, 可选依赖安装成功不代表可用
 - 模拟测试、本地检查和构建不能替代 Telegram 手机端、真实模型请求或桌面通知验证
+

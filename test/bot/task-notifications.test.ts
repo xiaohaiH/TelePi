@@ -147,7 +147,7 @@ describe("全局与会话通知", () => {
     const temp = temporary();
     try {
       const instance = setup(temp.file);
-      await instance.commands.get("notifications")!({ chat: { id: 100 }, message: { message_thread_id: 42 } });
+      await instance.commands.get("notify")!({ chat: { id: 100 }, message: { message_thread_id: 42 } });
       const [chat, text, options] = instance.api.sendMessage.mock.calls[0] as any[];
       expect(chat).toBe(100); expect(options).not.toHaveProperty("message_thread_id");
       expect(text).toContain("全局通知: 开启"); expect(text).toContain("本会话通知: 跟随全局"); expect(text).toContain("覆盖全局");
@@ -162,7 +162,7 @@ describe("全局与会话通知", () => {
     try {
       const instance = setup(temp.file);
       instance.select(undefined);
-      await instance.commands.get("notifications")!({ chat: { id: 100 } });
+      await instance.commands.get("notify")!({ chat: { id: 100 } });
       const [, text, options] = instance.api.sendMessage.mock.calls[0] as any[];
       expect(text).toContain("未选择已加载会话");
       expect(options.reply_markup.inline_keyboard.flat().map((button: any) => button.callback_data)).toEqual(["tn_g_off_0_p"]);

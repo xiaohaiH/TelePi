@@ -934,13 +934,13 @@ export function createBot(
 			case "queue":
 				await showMessageQueue(ctx, target);
 				return;
-			case "clearqueue":
+			case "clear_queue":
 				await clearMessageQueue(ctx, target);
 				return;
-			case "removequeue":
+			case "dequeue":
 				await removeMessageQueue(ctx, target, "");
 				return;
-			case "cancelattachments":
+			case "cancel_files":
 				await safeReply(ctx, `已取消当前聊天/话题中 ${attachmentInbox.clear(target)} 个待处理附件. 已保存文件保留, 已开始的模型任务请使用 /abort 停止`);
 				return;
 			case "history":
@@ -955,7 +955,7 @@ export function createBot(
 			case "scoped_models":
 				await piBuiltinCommands.run(ctx, target, "scoped-models");
 				return;
-			case "notifications":
+			case "notify":
 				await taskNotificationControls.showPanel(target.chatId, getExistingSession(target)?.getInfo().sessionId);
 				return;
 			default:
@@ -1623,7 +1623,7 @@ export function createBot(
 		attachmentInbox.close();
 		await stopBeforeAttachmentQueue();
 	};
-	bot.command("cancelattachments", async (ctx) => {
+	bot.command("cancel_files", async (ctx) => {
 		const target = getTelegramTarget(ctx);
 		if (!target) return;
 		const removed = attachmentInbox.clear(target);
@@ -1653,7 +1653,7 @@ export function createBot(
 	async function removeMessageQueue(ctx: Context, target: PiSessionContext, argument: string): Promise<void> {
 		const id = argument.trim().toLowerCase();
 		if (!isQueueTaskId(id)) {
-			await safeReply(ctx, "用法: /removequeue 任务ID. 先用 /queue 查看, 复制稳定任务 ID, 不要使用列表位置号");
+			await safeReply(ctx, "用法: /dequeue 任务ID. 先用 /queue 查看, 复制稳定任务 ID, 不要使用列表位置号");
 			return;
 		}
 		const removed = chatTaskRunner.removePending(target, id);
@@ -1664,11 +1664,11 @@ export function createBot(
 		const target = getTelegramTarget(ctx);
 		if (target) await showMessageQueue(ctx, target);
 	});
-	bot.command("clearqueue", async (ctx) => {
+	bot.command("clear_queue", async (ctx) => {
 		const target = getTelegramTarget(ctx);
 		if (target) await clearMessageQueue(ctx, target);
 	});
-	bot.command("removequeue", async (ctx) => {
+	bot.command("dequeue", async (ctx) => {
 		const target = getTelegramTarget(ctx);
 		if (target) await removeMessageQueue(ctx, target, String(ctx.match ?? ""));
 	});
@@ -1799,7 +1799,7 @@ export function createBot(
 				},
 			}));
 			await safeReply(ctx, queued === "queued"
-				? `📥 已排队: ${requestedName}. 保存成功后会逐一回执. /cancelattachments 可取消本聊天的等待队列`
+				? `📥 已排队: ${requestedName}. 保存成功后会逐一回执. /cancel_files 可取消本聊天的等待队列`
 				: `附件队列已关闭: ${requestedName} 尚未接收, 请稍后重发`);
 			return;
 		}

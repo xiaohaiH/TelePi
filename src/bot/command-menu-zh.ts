@@ -7,7 +7,7 @@ export const COMMAND_GROUPS = [
   ] },
   { icon: "📋", commands: [
     ["abort", "中止任务并清空队列"], ["retry", "重试上一条任务"], ["queue", "查看等待任务"],
-    ["removequeue", "移除等待任务"], ["clearqueue", "清空等待任务"], ["cancelattachments", "取消等待附件"],
+    ["dequeue", "移除等待任务"], ["clear_queue", "清空等待任务"], ["cancel_files", "取消等待附件"],
   ] },
   { icon: "🧠", commands: [
     ["model", "选择模型"], ["thinking", "调整思考级别"], ["context", "查看上下文用量"],
@@ -15,7 +15,7 @@ export const COMMAND_GROUPS = [
   ] },
   { icon: "👁", commands: [
     ["thoughts", "切换思考显示"], ["quote", "切换引用回复"],
-    ["notifications", "设置完成通知"], ["copy", "重发上一条回复"],
+    ["notify", "设置完成通知"], ["copy", "重发上一条回复"],
   ] },
   { icon: "🌳", commands: [
     ["tree", "浏览会话树"], ["branch", "跳转节点"], ["fork", "从历史消息创建分支"],
@@ -46,7 +46,7 @@ const priority = new Map<string, number>(TELEGRAM_COMMAND_ORDER.map((command, in
 const telepiNames = new Set([
   "start", "help", "commands", "new", "retry", "handback", "abort", "restart", "health", "session", "sync",
   "sessions", "context", "model", "thinking", "thoughts", "quote", "tree", "branch", "label", "queue",
-  "clearqueue", "removequeue", "cancelattachments", "history", "notifications",
+  "clear_queue", "dequeue", "cancel_files", "history", "notify",
 ]);
 export const TELEPI_BOT_COMMANDS_ZH = TELEGRAM_COMMAND_ORDER.filter(command => telepiNames.has(command))
   .map(command => ({ command, description: descriptions.get(command)! }));
