@@ -14,7 +14,7 @@ export function sessionNotificationKey(sessionId: string): string {
 export function isNotificationSessionKey(key: string): boolean { return SESSION_KEY.test(key); }
 
 /** 会话布尔值覆盖全局, 缺少会话设置时跟随全局, 不跨聊天控制通知 */
-export function createTaskNotificationSettings(file: string) {
+export function createTaskNotificationSettings(file: string, defaultEnabled = true) {
   const read = (): { chats: Record<string, ChatSettings>; legacy?: string } => {
     try {
       const stat = lstatSync(file);
@@ -51,7 +51,7 @@ export function createTaskNotificationSettings(file: string) {
   const change = (chatId: string | number, update: (chat: ChatSettings) => void) => {
     const data = read();
     const key = chatKey(chatId);
-    const chat = data.chats[key] ?? { global: true, sessions: {} };
+    const chat = data.chats[key] ?? { global: defaultEnabled, sessions: {} };
     update(chat);
     data.chats[key] = chat;
     mkdirSync(dirname(file), { recursive: true });
@@ -73,7 +73,7 @@ export function createTaskNotificationSettings(file: string) {
   const state = (chatId: string | number, sessionKey?: string): NotificationState => {
     if (sessionKey !== undefined && !SESSION_KEY.test(sessionKey)) throw new Error("通知会话键无效");
     const chat = read().chats[chatKey(chatId)];
-    const global = chat?.global ?? true;
+    const global = chat?.global ?? defaultEnabled;
     const session = sessionKey ? chat?.sessions[sessionKey] : undefined;
     return { global, session, effective: session ?? global };
   };

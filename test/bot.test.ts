@@ -5440,6 +5440,76 @@ describe("createBot", () => {
 		} finally { factory.mockRestore(); }
 	});
 
+	it("thoughts 直接替换旧命令, 无参数及菜单切换、状态查询均不调用模型", async () => {
+		const directory = mkdtempSync(path.join(tmpdir(), "telepi-thoughts-command-"));
+		vi.stubEnv("TELEPI_CONFIG", path.join(directory, "config.env"));
+		try {
+			const { bot, api, pi, registry } = setupBot();
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/thoughts s" } }));
+			expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("思考显示: 开启");
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/thoughts", message_thread_id: 42 } }));
+			expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("思考显示: 关闭");
+			expect(registry.registry.getOrCreate).not.toHaveBeenCalled();
+			const restarted = setupBot();
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/thoughts status", message_thread_id: 43 } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("思考显示: 关闭");
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/thoughts on" } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("思考显示: 开启");
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/thoughts off" } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("思考显示: 关闭");
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/commands" } }));
+			const message = { message_id: 4 };
+			await restarted.bot.handleUpdate(createCallbackUpdate("cmd_filter_telepi", { callback_query: { message } }));
+			let thoughtsButton: { callback_data: string } | undefined;
+			for (let page = 0; page < 6 && !thoughtsButton; page++) {
+				await restarted.bot.handleUpdate(createCallbackUpdate(`cmd_page_${page}`, { callback_query: { message } }));
+				const buttons = getEditedReplyMarkupButtons(restarted.api, restarted.api.editMessageText.mock.calls.length - 1);
+				expect(buttons.some(button => button.text.includes("/showthinking"))).toBe(false);
+				thoughtsButton = buttons.find(button => button.text.includes("/thoughts"));
+			}
+			expect(thoughtsButton).toBeDefined();
+			await restarted.bot.handleUpdate(createCallbackUpdate(thoughtsButton!.callback_data, { callback_query: { message } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("思考显示: 开启");
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/showthinking" } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("Unknown command");
+			expect(pi.service.prompt).not.toHaveBeenCalled();
+			expect(restarted.pi.service.prompt).not.toHaveBeenCalled();
+		} finally { rmSync(directory, { recursive: true, force: true }); }
+	});
+
+	it("引用开关命令与菜单不调用模型, 跨话题共享并在重建后保留", async () => {
+		const directory = mkdtempSync(path.join(tmpdir(), "telepi-quote-command-"));
+		vi.stubEnv("TELEPI_CONFIG", path.join(directory, "config.env"));
+		try {
+			const { bot, api, pi, registry } = setupBot();
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/quote" } }));
+			expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("引用回复: 关闭");
+			await bot.handleUpdate(createTestUpdate({ message: { text: "/quote on", message_thread_id: 42 } }));
+			expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("引用回复: 开启");
+			expect(registry.registry.getOrCreate).not.toHaveBeenCalled();
+			expect(pi.service.prompt).not.toHaveBeenCalled();
+			const restarted = setupBot();
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/quote status", message_thread_id: 43 } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("引用回复: 开启");
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/commands" } }));
+			const message = { message_id: 2 };
+			await restarted.bot.handleUpdate(createCallbackUpdate("cmd_filter_telepi", { callback_query: { message } }));
+			let quoteButton: { callback_data: string } | undefined;
+			for (let page = 0; page < 6 && !quoteButton; page++) {
+				await restarted.bot.handleUpdate(createCallbackUpdate(`cmd_page_${page}`, { callback_query: { message } }));
+				quoteButton = getEditedReplyMarkupButtons(restarted.api, restarted.api.editMessageText.mock.calls.length - 1).find(button => button.text.includes("/quote"));
+			}
+			expect(quoteButton).toBeDefined();
+			await restarted.bot.handleUpdate(createCallbackUpdate(quoteButton!.callback_data, { callback_query: { message } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("引用回复: 关闭");
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/quote s", message_thread_id: 42 } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("引用回复: 关闭");
+			await restarted.bot.handleUpdate(createTestUpdate({ message: { text: "/quote", message_thread_id: 42 } }));
+			expect(restarted.api.sendMessage.mock.calls.at(-1)?.[1]).toContain("引用回复: 开启");
+			expect(restarted.pi.service.prompt).not.toHaveBeenCalled();
+		} finally { rmSync(directory, { recursive: true, force: true }); }
+	});
+
 	it("通知开关绕过任务队列, 主聊天显示且重建机器人后仍保持关闭", async () => {
 		const directory = mkdtempSync(path.join(tmpdir(), "telepi-notify-command-"));
 		const previous = process.env.TELEPI_CONFIG;

@@ -11,6 +11,7 @@ import { createTelegramUIContext } from "../telegram-ui-context.js";
 import { PI_BUILTIN_NAMES, isPiLocalOnlyCommand, PI_SESSION_REPLACING_COMMANDS, PI_SDK_ROOT } from "../pi-command-catalog.js";
 import { snapshotFile, type FileSnapshot } from "../telegram-file-tool.js";
 import { UploadTooLargeError } from "./outbound-document.js";
+import { bindReplyCallbacks } from "./quote-replies.js";
 
 export const PI_TELEGRAM_ADAPTERS = new Set([
   "model", "thinking", "session", "new", "resume", "tree", "name", "compact", "copy", "reload",
@@ -78,13 +79,13 @@ export function createPiBuiltinCommandHandlers(deps: {
     const replace = () => {
       if (ctx.chat?.type === "private" && deps.isFixedWindow(target, ctx.me.id)) throw new Error("固定窗口不能替换绑定的会话");
     };
-    await service.bindExtensions({
-      uiContext: createTelegramUIContext({
+    await service.bindExtensions(bindReplyCallbacks({
+      uiContext: createTelegramUIContext(bindReplyCallbacks({
         notify: message => { void reply(ctx, target, message).catch(() => {}); },
         select: (title, choices, options) => deps.dialogs.openSelect(target, title, choices, options),
         confirm: (title, text, options) => deps.dialogs.openConfirm(target, title, text, options),
         input: (title, hint, options) => deps.dialogs.openInput(target, title, hint, options),
-      }),
+      })),
       onError: () => { void reply(ctx, target, "Pi 扩展报告错误, 请在本机检查相关扩展. 命令未作为普通提示词执行").catch(() => {}); },
       commandContextActions: {
         waitForIdle: () => service.getSession().agent.waitForIdle(),
@@ -94,7 +95,7 @@ export function createPiBuiltinCommandHandlers(deps: {
         navigateTree: async (id, options) => { replace(); return service.navigateTree(id, options); },
         reload: () => service.reload(),
       },
-    });
+    }));
   }
 
   async function settings(ctx: Context, target: PiSessionContext, service: PiSessionService) {

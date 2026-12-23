@@ -2,6 +2,7 @@ import { renderCopyableQueuePages } from "./bot/queue-copy.js";
 import { HealthMonitor } from "./health.js";
 import { registerHealthControls } from "./bot/health-controls.js";
 import { createRestartController, type RestartController } from "./bot/restart.js";
+import { bindReplyCallbacks, createQuoteControls, withQuoteReplies } from "./bot/quote-replies.js";
 import { createThinkingControls } from "./bot/thinking-controls.js";
 import { createTaskNotificationControls } from "./bot/task-notification-controls.js";
 import { isAutomaticTelegramUpdate } from "./bot/authorization-events.js";
@@ -544,6 +545,7 @@ export function createBot(
 		await next();
 	});
 
+	const quoteControls = createQuoteControls(bot);
 	const healthControls = registerHealthControls(bot, health, { getSession: getExistingSession, isBusy });
 
 	// 重启是白名单内的固定运维命令, 先于会话路由注册, 不创建 SDK 会话或调用模型
@@ -861,7 +863,7 @@ export function createBot(
 		refresh: (target, service) => refreshChatScopedCommands(target, service),
 		onSessionReplaced: target => { clearContextPickers(getContextKey(target)); clearContextPromptMemory(target); },
 		surfaceDiagnostics: surfaceStartupErrorDiagnostics,
-		sendFile: async (target, file) => { await createDocumentSender(new TelegramFileApi(bot.token, { timeoutSeconds: 60, apiRoot: config.telegramApiRoot }), target)(file); },
+		sendFile: async (target, file) => { await createDocumentSender(withQuoteReplies(new TelegramFileApi(bot.token, { timeoutSeconds: 60, apiRoot: config.telegramApiRoot })), target)(file); },
 	});
 
 	async function runTelePiPickerCommand(
@@ -944,8 +946,11 @@ export function createBot(
 			case "history":
 				await sessionHistory.show(ctx, target);
 				return;
-			case "showthinking":
+			case "thoughts":
 				await thinkingControls.show(ctx, target);
+				return;
+			case "quote":
+				await quoteControls.show(ctx, target);
 				return;
 			case "notifications":
 				await taskNotificationControls.showPanel(target.chatId, getExistingSession(target)?.getInfo().sessionId);
@@ -1763,7 +1768,7 @@ export function createBot(
 		const attachment = ctx.message.document;
 		if (attachment && !attachment.mime_type?.toLowerCase().startsWith("image/")) {
 			const requestedName = escapeHTML((attachment.file_name ?? "attachment.bin").replace(/[\x00-\x1f\x7f-\x9f]/g, "_").slice(0, 180));
-			const queued = attachmentInbox.enqueue({
+			const queued = attachmentInbox.enqueue(bindReplyCallbacks({
 				target,
 				caption: ctx.message.caption,
 				save: () => downloadDocument(ctx.api, config.telegramBotToken, attachment, target, undefined, config.telegramApiRoot),
@@ -1784,7 +1789,7 @@ export function createBot(
 				deliveryFailed: async () => {
 					await safeReply(ctx, "附件已保存在本机, 但提交会话失败或状态未知, 未自动重试. 请核对已保存回执, 可发送文字要求列出本聊天收到的文件再继续处理");
 				},
-			});
+			}));
 			await safeReply(ctx, queued === "queued"
 				? `📥 已排队: ${requestedName}. 保存成功后会逐一回执. /cancelattachments 可取消本聊天的等待队列`
 				: `附件队列已关闭: ${requestedName} 尚未接收, 请稍后重发`);

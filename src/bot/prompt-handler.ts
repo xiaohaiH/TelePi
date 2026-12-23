@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { bindReplyCallbacks, withQuoteReplies } from "./quote-replies.js";
 import { createThinkingStream } from "./thinking-stream.js";
 import type { HealthMonitor } from "../health.js";
 import { sendTaskCompletion } from "./task-completion.js";
@@ -401,7 +403,7 @@ async function runPromptFlow(
 				await piSession.reload();
 			},
 		},
-		uiContext: createTelegramUIContext({
+		uiContext: createTelegramUIContext(bindReplyCallbacks({
 			notify: (message, type) => {
 				const rendered = renderExtensionNotice(message, type);
 				void sendTextMessage(bot.api, target, rendered.text, {
@@ -417,8 +419,8 @@ async function runPromptFlow(
 				extensionDialogs.openConfirm(target, title, message, dialogOptions),
 			input: (title, placeholder, dialogOptions) =>
 				extensionDialogs.openInput(target, title, placeholder, dialogOptions),
-		}),
-		onError: (error) => {
+		})),
+		onError: AsyncLocalStorage.bind((error) => {
 			const rendered = renderExtensionError(
 				error.extensionPath,
 				error.event,
@@ -430,13 +432,13 @@ async function runPromptFlow(
 			}).catch((sendError) => {
 				console.error("Failed to send extension error", sendError);
 			});
-		},
+		}),
 	});
 
-	const unsubscribe = piSession.subscribe({
+	const unsubscribe = piSession.subscribe(bindReplyCallbacks({
 		onHealthProgress: progress => deps.health?.progress(target, progress),
 		onSendDocument: (file, signal) => createDocumentSender(
-			new TelegramFileApi(bot.token, { timeoutSeconds: 60, apiRoot: deps.telegramApiRoot }), target)(file, signal),
+			withQuoteReplies(new TelegramFileApi(bot.token, { timeoutSeconds: 60, apiRoot: deps.telegramApiRoot })), target)(file, signal),
 		onThinkingDelta: delta => { deps.health?.progress(target, "model_output"); thinking.append(delta); },
 		onTextDelta: (delta) => {
 			deps.health?.progress(target, "model_output");
@@ -591,7 +593,7 @@ async function runPromptFlow(
 				console.error("Failed to finalize Telegram response message", error);
 			});
 		},
-	});
+	}));
 
 	try {
 		deps.health?.phase(target, "model_wait");
@@ -666,8 +668,8 @@ export function createPromptHandler(
 	): Promise<boolean> => {
 		if (isBusy(target)) {
 			if (!images?.length && !userText.trimStart().startsWith("/")) {
-				const queued = taskRunner.enqueuePrompt(target, userText, () =>
-					runPromptFlow(promptFlowDeps, ctx, target, userText, preloadedSlashCommands));
+				const queued = taskRunner.enqueuePrompt(target, userText, AsyncLocalStorage.bind(() =>
+					runPromptFlow(promptFlowDeps, ctx, target, userText, preloadedSlashCommands)));
 				if (queued.status === "queued") {
 					// telepi-windows-queue-copy-actions-v4: 直接显示完整命令供复制, 不单独显示裸 ID 或附加按钮
 					await safeReply(ctx, `消息已排队, 移除任务: <code>/removequeue ${queued.id}</code>, 当前等待位置 ${queued.position}. 当前任务结束后按顺序处理. /queue 查看队列, /clearqueue 清空等待消息`);
@@ -678,7 +680,7 @@ export function createPromptHandler(
 			return false;
 		}
 
-		const result = taskRunner.tryStartPrompt(target, userText, () =>
+		const result = taskRunner.tryStartPrompt(target, userText, AsyncLocalStorage.bind(() =>
 			runPromptFlow(
 				promptFlowDeps,
 				ctx,
@@ -687,7 +689,7 @@ export function createPromptHandler(
 				preloadedSlashCommands,
 				images,
 			),
-		);
+		));
 		if (result === "busy") {
 			await sendBusyReply(ctx);
 			return false;

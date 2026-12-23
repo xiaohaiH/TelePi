@@ -13,27 +13,29 @@ export function createThinkingControls(bot: Bot<Context>, stateFile?: string) {
     try { return settings.enabled(target.chatId); }
     catch { console.warn("无法读取思考显示设置, 本次不展示思考"); return false; }
   };
-  const panelText = (state: boolean) => `思考显示: ${state ? "true (开启)" : "false (关闭)"}\n用于后续任务和新打开的 /history, 不改变模型思考级别`;
-  const panelKeyboard = (state: boolean) => new InlineKeyboard().text(state ? "关闭思考显示" : "开启思考显示", state ? "show_thinking_off" : "show_thinking_on");
+  const panelText = (state: boolean) => `思考显示: ${state ? "开启" : "关闭"}\n/thoughts 切换, /thoughts s 或 /thoughts status 查看状态\n/thoughts on 开启, /thoughts off 关闭\n用于后续任务和新打开的 /history, 不改变模型思考级别`;
+  const panelKeyboard = (state: boolean) => new InlineKeyboard().text(state ? "关闭思考显示" : "开启思考显示", state ? "thoughts_off" : "thoughts_on");
   const show = async (ctx: Context, target: PiSessionContext, argument = "") => {
     const value = argument.trim().toLowerCase();
-    if (value && value !== "true" && value !== "false") {
-      await safeReply(ctx, "用法: /showthinking [true|false], 不带参数查看状态. 本聊天所有话题共用, 默认 true", {}, target);
+    if (value && !["on", "off", "s", "status"].includes(value)) {
+      await safeReply(ctx, "用法: /thoughts 切换, /thoughts s 或 /thoughts status 查看状态, /thoughts on 开启, /thoughts off 关闭. 本聊天所有话题共用, 默认开启", {}, target);
       return;
     }
     try {
-      if (value) settings.set(target.chatId, value === "true");
+      if (value !== "s" && value !== "status") {
+        settings.set(target.chatId, value ? value === "on" : !settings.enabled(target.chatId));
+      }
       const state = settings.enabled(target.chatId);
       await safeReply(ctx, panelText(state), { replyMarkup: panelKeyboard(state) }, target);
     } catch {
       await safeReply(ctx, "无法读取或保存思考显示设置, 请检查本机设置文件", {}, target);
     }
   };
-  bot.command("showthinking", async ctx => {
+  bot.command("thoughts", async ctx => {
     const target = getTelegramTarget(ctx);
     if (target) await show(ctx, target, String(ctx.match ?? ""));
   });
-  bot.callbackQuery(/^show_thinking_(on|off)$/, async ctx => {
+  bot.callbackQuery(/^thoughts_(on|off)$/, async ctx => {
     const target = getTelegramTarget(ctx);
     const message = ctx.callbackQuery.message;
     if (!target || !message || message.chat.id !== target.chatId) {

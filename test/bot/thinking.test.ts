@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect, vi, afterEach } from "vitest";
@@ -30,23 +30,25 @@ describe("思考显示", () => {
       const file = join(dir, "settings.json");
       let command: any;
       const { bot, api } = transport();
-      bot.command = (_name: string, handler: any) => { command = handler; };
+      bot.command = vi.fn((_name: string, handler: any) => { command = handler; });
       const controls = createThinkingControls(bot, file);
-      const ctx = { chat: { id: 123 }, message: { message_thread_id: 42 }, api, match: "false" } as any;
+      expect(bot.command).toHaveBeenCalledWith("thoughts", expect.any(Function));
+      expect(bot.command).not.toHaveBeenCalledWith("showthinking", expect.anything());
+      const ctx = { chat: { id: 123 }, message: { message_thread_id: 42 }, api, match: "" } as any;
       expect(controls.enabled(target)).toBe(true);
       await command(ctx);
       expect(controls.enabled(target)).toBe(false);
-      expect((api.sendMessage.mock.calls.at(-1) as any)[2].reply_markup.inline_keyboard[0][0]).toEqual({ text: "开启思考显示", callback_data: "show_thinking_on" });
+      expect((api.sendMessage.mock.calls.at(-1) as any)[2].reply_markup.inline_keyboard[0][0]).toEqual({ text: "开启思考显示", callback_data: "thoughts_on" });
       expect(createThinkingControls(bot, file).enabled({ chatId: 123 })).toBe(false);
       expect(controls.enabled({ chatId: 456 })).toBe(true);
       await controls.show(ctx, target, "yes");
       expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("用法");
       expect(controls.enabled(target)).toBe(false);
-      await controls.show(ctx, target, "true");
-      expect(controls.enabled(target)).toBe(true);
       await controls.show(ctx, target);
-      expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("true");
-      expect((api.sendMessage.mock.calls.at(-1) as any)[2].reply_markup.inline_keyboard[0][0]).toEqual({ text: "关闭思考显示", callback_data: "show_thinking_off" });
+      expect(controls.enabled(target)).toBe(true);
+      await controls.show(ctx, target, "status");
+      expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("思考显示: 开启");
+      expect((api.sendMessage.mock.calls.at(-1) as any)[2].reply_markup.inline_keyboard[0][0]).toEqual({ text: "关闭思考显示", callback_data: "thoughts_off" });
       writeFileSync(file, "invalid");
       const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
       expect(controls.enabled(target)).toBe(false);
@@ -68,26 +70,26 @@ describe("思考显示", () => {
         callbackQuery: { message: { chat: { id: 123 }, message_id: 7, message_thread_id: 42 } },
         answerCallbackQuery: vi.fn(async () => true),
       } as any);
-      const off = ctx("show_thinking_off");
+      const off = ctx("thoughts_off");
       await handler(off);
       await handler(off);
       expect(controls.enabled(target)).toBe(false);
       expect(off.answerCallbackQuery).toHaveBeenCalledWith({ text: "思考显示已关闭" });
-      expect(api.editMessageText).toHaveBeenLastCalledWith(123, 7, expect.stringContaining("false"), expect.objectContaining({
-        reply_markup: expect.objectContaining({ inline_keyboard: [[{ text: "开启思考显示", callback_data: "show_thinking_on" }]] }),
+      expect(api.editMessageText).toHaveBeenLastCalledWith(123, 7, expect.stringContaining("思考显示: 关闭"), expect.objectContaining({
+        reply_markup: expect.objectContaining({ inline_keyboard: [[{ text: "开启思考显示", callback_data: "thoughts_on" }]] }),
       }));
       expect(controls.enabled({ chatId: 456 })).toBe(true);
-      const on = ctx("show_thinking_on");
+      const on = ctx("thoughts_on");
       await handler(on);
       expect(controls.enabled(target)).toBe(true);
-      expect(api.editMessageText).toHaveBeenLastCalledWith(123, 7, expect.stringContaining("true"), expect.objectContaining({
-        reply_markup: expect.objectContaining({ inline_keyboard: [[{ text: "关闭思考显示", callback_data: "show_thinking_off" }]] }),
+      expect(api.editMessageText).toHaveBeenLastCalledWith(123, 7, expect.stringContaining("思考显示: 开启"), expect.objectContaining({
+        reply_markup: expect.objectContaining({ inline_keyboard: [[{ text: "关闭思考显示", callback_data: "thoughts_off" }]] }),
       }));
       api.editMessageText.mockRejectedValueOnce(new Error("模拟编辑失败"));
       await handler(off);
       expect(controls.enabled(target)).toBe(false);
       expect(warning).toHaveBeenCalledWith("思考显示设置已保存, 但按钮状态未能刷新");
-      const invalid = ctx("show_thinking_on");
+      const invalid = ctx("thoughts_on");
       invalid.callbackQuery.message.chat.id = 456;
       await handler(invalid);
       expect(invalid.answerCallbackQuery).toHaveBeenCalledWith({ text: "思考显示按钮已失效" });
@@ -98,6 +100,47 @@ describe("思考显示", () => {
       expect(api.editMessageText).not.toHaveBeenCalled();
       expect(api.sendMessage).not.toHaveBeenCalled();
     } finally { warning.mockRestore(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("状态别名只读, on/off 幂等, 旧布尔参数及无效参数不改变设置", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "telepi-thoughts-arguments-"));
+    try {
+      const file = join(dir, "settings.json");
+      const { bot, api } = transport();
+      bot.command = vi.fn();
+      const controls = createThinkingControls(bot, file);
+      const ctx = { api } as any;
+      const pattern = bot.callbackQuery.mock.calls[0][0] as RegExp;
+      expect(pattern.test("show_thinking_on")).toBe(false);
+      for (const argument of ["s", "status", "  STATUS  "]) {
+        await controls.show(ctx, target, argument);
+        expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("思考显示: 开启");
+        expect(existsSync(file)).toBe(false);
+      }
+      for (const [argument, state] of [["off", false], ["on", true]] as const) {
+        for (let repeat = 0; repeat < 2; repeat++) {
+          await controls.show(ctx, target, argument);
+          expect(controls.enabled(target)).toBe(state);
+        }
+        const before = readFileSync(file, "utf8");
+        for (const query of ["s", "status"]) {
+          await controls.show(ctx, target, query);
+          expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain(`思考显示: ${state ? "开启" : "关闭"}`);
+          expect(readFileSync(file, "utf8")).toBe(before);
+        }
+        for (const invalid of ["true", "false", "yes", "on off", "status extra"]) {
+          await controls.show(ctx, target, invalid);
+          expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("用法: /thoughts");
+          expect(readFileSync(file, "utf8")).toBe(before);
+        }
+      }
+      writeFileSync(file, "损坏数据");
+      for (const argument of ["", "s", "on"]) {
+        await controls.show(ctx, target, argument);
+        expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("无法读取或保存思考显示设置");
+        expect(readFileSync(file, "utf8")).toBe("损坏数据");
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it("先确认占位送达, 并发请求只创建一条思考消息", async () => {
