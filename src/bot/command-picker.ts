@@ -114,8 +114,8 @@ export function renderCommandPickerState(
 		...(pageEntries.length > 0
 			? pageEntries.map((entry) =>
 					entry.kind === "pi"
-						? `${escapeHTML(entry.label)} — ${escapeHTML(entry.description)} <i>(${escapeHTML(entry.source)})</i>`
-						: `${escapeHTML(entry.label)} — ${escapeHTML(entry.description)}`,
+						? `${escapeHTML(entry.label.replace(/^[^/]+\s*/, ""))} — ${escapeHTML(entry.description)} <i>(${escapeHTML(entry.source)})</i>`
+						: `${escapeHTML(entry.label.replace(/^[^/]+\s*/, ""))} — ${escapeHTML(entry.description)}`,
 				)
 			: [
 					picker.filter === "pi"

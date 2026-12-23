@@ -86,15 +86,15 @@ describe("中文命令菜单", () => {
     }
   });
   it("已知 Pi 命令中文化, 未知扩展使用通用中文, 不查原型链", () => {
-    expect(localizePiCommandDescription("compact", "Compact context")).toBe("压缩当前会话上下文");
-    expect(localizePiCommandDescription("custom", "Custom command")).toBe("运行 Pi 扩展命令: /custom");
-    expect(localizePiCommandDescription("__proto__")).toBe("运行 Pi 扩展命令: /__proto__");
-    expect(localizePiCommandDescription("custom", "已有中文说明")).toBe("已有中文说明");
+    expect(localizePiCommandDescription("compact", "Compact context")).toBe("🧠 压缩上下文");
+    expect(localizePiCommandDescription("custom", "Custom command")).toBe("🧩 运行扩展命令");
+    expect(localizePiCommandDescription("__proto__")).toBe("🧩 运行扩展命令");
+    expect(localizePiCommandDescription("custom", "已有中文说明")).toBe("🧩 已有中文说明");
   });
   it("聊天作用域菜单保留本地队列命令, 不被同名扩展覆盖", () => {
     const result = buildChatScopedCommands([{ name: "removequeue", description: "custom", source: "extension" }, { name: "custom", description: "English description", source: "extension" }] as any);
     expect(result.filter(item => item.command === "removequeue")).toHaveLength(1);
-    expect(result.find(item => item.command === "custom")?.description).toContain("运行 Pi 扩展命令");
+    expect(result.find(item => item.command === "custom")?.description).toContain("🧩 运行扩展命令");
   });
   it("命令面板标题、筛选和提示中文化", () => {
     const panel = renderCommandPickerState({ entries: buildCommandPickerEntries([]), filter: "all", page: 0, messageId: 1 });

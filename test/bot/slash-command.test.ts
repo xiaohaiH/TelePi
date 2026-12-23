@@ -139,7 +139,7 @@ describe("bot slash-command helpers", () => {
 		).toBeUndefined();
 	});
 
-	it("builds command picker entries with TelePi commands first and source labels for Pi commands", () => {
+	it("命令选择器按类别排序并保留动态资源参数提示", () => {
 		tempDir = mkdtempSync(path.join(tmpdir(), "telepi-slash-command-"));
 		const reviewPromptPath = path.join(tempDir, "review.md");
 		writeFileSync(
@@ -185,9 +185,9 @@ describe("bot slash-command helpers", () => {
 
 		expect(entries[0]).toMatchObject({
 			kind: "telepi",
-			command: "start",
-			label: "📱 /start",
-			commandText: "/start",
+			command: "sessions",
+			label: "💬 /sessions",
+			commandText: "/sessions",
 		});
 		expect(
 			entries.some(
@@ -196,27 +196,10 @@ describe("bot slash-command helpers", () => {
 		).toBe(false);
 
 		expect(entries.slice(-4)).toEqual([
-			expect.objectContaining({
-				kind: "pi",
-				name: "review",
-				label: "📝 /review <PR-URL>",
-				commandText: "/review",
-			}),
-			expect.objectContaining({
-				kind: "pi",
-				name: "skill:browser-tools",
-				label: "🧰 /skill:browser-tools",
-			}),
-			expect.objectContaining({
-				kind: "pi",
-				name: "deploy",
-				label: "🧩 /deploy",
-			}),
-			expect.objectContaining({
-				kind: "pi",
-				name: "agentic",
-				label: "⚡ /agentic",
-			}),
+			expect.objectContaining({ kind: "pi", name: "deploy", label: "🧩 /deploy" }),
+			expect.objectContaining({ kind: "pi", name: "agentic", label: "🧩 /agentic" }),
+			expect.objectContaining({ kind: "pi", name: "review", label: "📝 /review <PR-URL>", commandText: "/review" }),
+			expect.objectContaining({ kind: "pi", name: "skill:browser-tools", label: "🛠 /skill:browser-tools" }),
 		]);
 	});
 
@@ -349,16 +332,16 @@ describe("bot slash-command helpers", () => {
 			{ name: "a_custom", description: "扩展乙", source: "extension" },
 		] as SlashCommandInfo[]);
 		expect(commands.map(item => item.command)).toEqual([
-			"sessions", "new", "abort", "retry", "history", "model", "thinking", "thoughts", "commands",
-			"session", "name", "resume", "sync", "copy", "handback",
-			"queue", "removequeue", "clearqueue", "cancelattachments",
-			"context", "compact", "tree", "branch", "fork", "clone", "label",
-			"notifications", "quote", "settings", "reload", "export", "import", "changelog",
-			"start", "help", "health", "restart", "login", "logout", "trust", "share", "bug", "hotkeys", "quit",
+			"sessions", "new", "history", "session", "name", "resume", "sync", "handback",
+			"abort", "retry", "queue", "removequeue", "clearqueue", "cancelattachments",
+			"model", "thinking", "context", "compact", "scoped_models",
+			"thoughts", "quote", "notifications", "copy", "tree", "branch", "fork", "clone", "label",
+			"settings", "reload", "export", "import", "health", "restart", "changelog", "help", "commands", "start",
+			"login", "logout", "trust", "share", "bug", "hotkeys", "quit",
 			"z_custom", "a_custom",
 		]);
-		expect(commands.find(item => item.command === "copy")?.description).toBe("重发上一条回复, 方便复制");
-		expect(commands.find(item => item.command === "retry")?.description).toContain("不是断点恢复");
+		expect(commands.find(item => item.command === "copy")?.description).toBe("👁 重发上一条回复");
+		expect(commands.find(item => item.command === "retry")?.description).toBe("📋 重试上一条任务");
 	});
 
 	it("builds chat-scoped commands for Telegram and filters unsupported or conflicting names", () => {
@@ -394,7 +377,7 @@ describe("bot slash-command helpers", () => {
 			...buildChatScopedCommands([]),
 			{
 				command: "review",
-				description: `${longDescription.slice(0, 255)}…`,
+				description: `📝 ${longDescription.slice(0, 252)}…`,
 			},
 		]);
 

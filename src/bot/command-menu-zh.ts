@@ -1,61 +1,69 @@
-/** 仅本地化机器人菜单文案, 命令名、协议字段、模型和扩展标识保持原样 */
-export const TELEPI_BOT_COMMANDS_ZH = [
-  { command: "start", description: "查看欢迎信息和会话状态" },
-  { command: "help", description: "查看命令和使用说明" },
-  { command: "commands", description: "打开 TelePi 和 Pi 命令菜单" },
-  { command: "new", description: "开始新会话" },
-  { command: "retry", description: "重新执行本聊天上一条任务, 不是断点恢复" },
-  { command: "handback", description: "将会话交回电脑上的 Pi CLI" },
-  { command: "abort", description: "中止当前任务并清空等待文字" },
-  { command: "restart", description: "确认后重启 TelePi 服务, 不调用模型" },
-  { command: "health", description: "查看健康状态, 可手动探测模型 (可能计费)" },
-  { command: "session", description: "查看当前会话详情" },
-  { command: "sync", description: "确认后从原文件同步当前会话, 不改变窗口绑定" },
-  { command: "sessions", description: "查看和切换会话, 可附路径或会话 ID" },
-  { command: "context", description: "查看上下文使用量和会话统计" },
-  { command: "model", description: "切换 AI 模型" },
-  { command: "thinking", description: "调整思考级别" },
-  { command: "thoughts", description: "切换思考显示, 默认开启" },
-  { command: "quote", description: "切换引用回复, 默认开启" },
-  { command: "tree", description: "查看和浏览会话树" },
-  { command: "branch", description: "跳转到指定会话树节点, 可附节点 ID" },
-  { command: "label", description: "为会话树节点设置标签" },
-  { command: "queue", description: "按顺序查看等待消息全文和任务 ID" },
-  { command: "clearqueue", description: "清空等待文字, 当前任务继续" },
-  { command: "removequeue", description: "移除指定等待任务, 用法: /removequeue 任务ID" },
-  { command: "cancelattachments", description: "取消当前聊天或话题的等待附件" },
-  { command: "history", description: "分页查看当前会话聊天记录, 可附页码" },
+/** 原生菜单和命令选择器共用分组、短描述和组内顺序 */
+export const COMMAND_GROUPS = [
+  { icon: "💬", commands: [
+    ["sessions", "选择会话"], ["new", "新建会话"], ["history", "查看聊天记录"],
+    ["session", "查看会话详情"], ["name", "设置会话名称"], ["resume", "继续已有会话"],
+    ["sync", "同步会话文件"], ["handback", "交回电脑端"],
+  ] },
+  { icon: "📋", commands: [
+    ["abort", "中止任务并清空队列"], ["retry", "重试上一条任务"], ["queue", "查看等待任务"],
+    ["removequeue", "移除等待任务"], ["clearqueue", "清空等待任务"], ["cancelattachments", "取消等待附件"],
+  ] },
+  { icon: "🧠", commands: [
+    ["model", "选择模型"], ["thinking", "调整思考级别"], ["context", "查看上下文用量"],
+    ["compact", "压缩上下文"], ["scoped_models", "设置模型范围"],
+  ] },
+  { icon: "👁", commands: [
+    ["thoughts", "切换思考显示"], ["quote", "切换引用回复"],
+    ["notifications", "设置完成通知"], ["copy", "重发上一条回复"],
+  ] },
+  { icon: "🌳", commands: [
+    ["tree", "浏览会话树"], ["branch", "跳转节点"], ["fork", "从历史消息创建分支"],
+    ["clone", "复制当前分支"], ["label", "管理节点标签"],
+  ] },
+  { icon: "⚙️", commands: [
+    ["settings", "打开 Pi 设置"], ["reload", "重载扩展资源"], ["export", "导出会话"],
+    ["import", "导入会话"], ["health", "查看健康状态"], ["restart", "重启服务"], ["changelog", "查看更新记录"],
+  ] },
+  { icon: "❓", commands: [
+    ["help", "查看使用说明"], ["commands", "浏览全部命令"], ["start", "查看欢迎信息"],
+  ] },
+  { icon: "💻", commands: [
+    ["login", "本机登录"], ["logout", "本机退出登录"], ["trust", "本机管理项目信任"],
+    ["share", "本机分享会话"], ["bug", "本机反馈问题"], ["hotkeys", "本机查看快捷键"], ["quit", "查看退出说明"],
+  ] },
 ] as const;
 
-/** 原生命令菜单按使用频率和用途排列, 不改变 SDK 目录或命令处理逻辑 */
-export const TELEGRAM_COMMAND_ORDER = [
-  "sessions", "new", "abort", "retry", "history", "model", "thinking", "thoughts", "commands",
-  "session", "name", "resume", "sync", "copy", "handback",
-  "queue", "removequeue", "clearqueue", "cancelattachments",
-  "context", "compact", "tree", "branch", "fork", "clone", "label",
-  "notifications", "quote", "settings", "reload", "export", "import", "changelog",
-  "start", "help", "health", "restart",
-  "login", "logout", "trust", "share", "bug", "hotkeys", "quit",
-] as const;
+/** 只映射明确约定的入口, 不通用替换扩展命令中的连字符或大小写 */
+export function getTelegramCommandName(name: string): string {
+  return name === "scoped-models" ? "scoped_models" : name;
+}
 
-const PI_DESCRIPTIONS: Record<string, string> = {
-  compact: "压缩当前会话上下文", name: "设置会话名称", settings: "打开 Pi 设置",
-  export: "导出会话", share: "分享会话, 请先核对隐私内容", reload: "重新加载 Pi 扩展和资源",
-  login: "配置模型服务登录", logout: "退出模型服务登录", resume: "选择并继续已有会话",
-  fork: "选择历史用户消息创建新分支", clone: "复制当前会话分支", copy: "重发上一条回复, 方便复制",
-  stats: "查看会话统计", bug: "生成问题反馈, 请先核对隐私内容",
-  import: "从本机 JSONL 导入会话, 保留 ID 和工作目录",
-  "scoped-models": "配置 Pi 模型范围", trust: "管理项目信任决定",
-  changelog: "查看当前 Pi SDK 更新记录", hotkeys: "查看本机终端快捷键说明",
-  quit: "查看退出说明, 不关闭后台机器人", mcp: "管理 MCP, 授权和终端界面在本机操作",
-  llama: "管理本机 llama.cpp 路由器", "figma-auth": "在本机安全配置 Figma Token, 不在聊天中输入",
-};
+const descriptions = new Map<string, string>(COMMAND_GROUPS.flatMap(group =>
+  group.commands.map(([command, text]) => [command, `${group.icon} ${text}`] as const)));
+export const TELEGRAM_COMMAND_ORDER = COMMAND_GROUPS.flatMap(group => group.commands.map(([command]) => command));
+const priority = new Map<string, number>(TELEGRAM_COMMAND_ORDER.map((command, index) => [command, index]));
+const telepiNames = new Set([
+  "start", "help", "commands", "new", "retry", "handback", "abort", "restart", "health", "session", "sync",
+  "sessions", "context", "model", "thinking", "thoughts", "quote", "tree", "branch", "label", "queue",
+  "clearqueue", "removequeue", "cancelattachments", "history", "notifications",
+]);
+export const TELEPI_BOT_COMMANDS_ZH = TELEGRAM_COMMAND_ORDER.filter(command => telepiNames.has(command))
+  .map(command => ({ command, description: descriptions.get(command)! }));
 
-export function localizePiCommandDescription(name: string, description?: string): string {
-  const key = name.replace(/^\/+/, "").trim();
-  const local = TELEPI_BOT_COMMANDS_ZH.find(item => item.command === key);
-  if (local) return local.description;
-  if (Object.hasOwn(PI_DESCRIPTIONS, key)) return PI_DESCRIPTIONS[key];
-  if (description && /[\u3400-\u9fff]/.test(description)) return description;
-  return `运行 Pi 扩展命令: /${key}`;
+/** 未知动态资源按来源分组, 同类保留 SDK 返回顺序 */
+export function getCommandPriority(name: string, source?: string): number {
+  return priority.get(getTelegramCommandName(name)) ?? priority.size + (source === "prompt" ? 1 : source === "skill" ? 2 : 0);
+}
+
+/** 图标与文字之间始终保留一个半角空格, 不把参数说明塞进短描述 */
+export function localizePiCommandDescription(name: string, description?: string, source?: string): string {
+  const key = getTelegramCommandName(name.replace(/^\/+/, "").trim());
+  const fixed = descriptions.get(key);
+  if (fixed) return fixed;
+  if (["mcp", "llama", "figma-auth"].includes(key.replace(/:\d+$/, ""))) return "💻 请在本机处理";
+  const icon = source === "prompt" ? "📝" : source === "skill" ? "🛠" : "🧩";
+  const fallback = source === "prompt" ? "运行提示模板" : source === "skill" ? "运行技能" : "运行扩展命令";
+  const text = description && /[\u3400-\u9fff]/.test(description) ? description.trim() : fallback;
+  return `${icon} ${text}`;
 }

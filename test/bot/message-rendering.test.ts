@@ -52,16 +52,16 @@ describe("bot message rendering helpers", () => {
     expect(renderSessionInfoHTML(info)).toContain("<b>Thinking level:</b> <code>medium</code>");
     expect(renderSessionInfoHTML(info)).toContain("<code>/tmp/session.jsonl</code>");
 
-    expect(renderHelpPlain(info)).toContain("/commands — browse TelePi and Pi commands");
+    expect(renderHelpPlain(info)).toContain("/commands — 浏览固定命令和当前动态资源");
     expect(renderHelpPlain(info)).toContain("/thinking [level]");
     expect(renderHelpPlain(info)).toContain("/resume [path|id]");
-    expect(renderHelpPlain(info)).toContain("/new --workspace");
-    expect(renderHelpPlain(info)).toContain("Each Telegram chat/topic has its own Pi session");
-    expect(renderHelpHTML(info)).toContain("<code>/sessions &lt;path|id&gt;</code>");
+    expect(renderHelpPlain(info)).toContain("/new [--workspace]");
+    expect(renderHelpPlain(info)).toContain("每个 Telegram 聊天和话题独立保存会话与重试记录");
+    expect(renderHelpHTML(info)).toContain("<code>/sessions [path|id]</code>");
     expect(renderHelpHTML(info)).toContain("<code>/thinking [level]</code>");
     expect(renderHelpHTML(info)).toContain("/export");
     expect(renderHelpHTML(info)).toContain("本机处理");
-    expect(renderHelpHTML(info)).toContain("<b>Notes</b>");
+    expect(renderHelpHTML(info)).toContain("<b>注意事项</b>");
   });
 
   it("renders session diagnostics with warning, error, and info sections", () => {

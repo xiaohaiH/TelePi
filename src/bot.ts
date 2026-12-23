@@ -952,6 +952,9 @@ export function createBot(
 			case "quote":
 				await quoteControls.show(ctx, target);
 				return;
+			case "scoped_models":
+				await piBuiltinCommands.run(ctx, target, "scoped-models");
+				return;
 			case "notifications":
 				await taskNotificationControls.showPanel(target.chatId, getExistingSession(target)?.getInfo().sessionId);
 				return;
@@ -1056,6 +1059,11 @@ export function createBot(
 		}
 
 		await handleModelCommand(ctx, target);
+	});
+
+	bot.command("scoped_models", async (ctx) => {
+		const target = getTelegramTarget(ctx);
+		if (target) await piBuiltinCommands.run(ctx, target, "scoped-models", `/scoped-models ${String(ctx.match ?? "")}`);
 	});
 
 	bot.command("thinking", async (ctx) => {

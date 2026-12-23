@@ -1,4 +1,5 @@
 import { toFriendlyError } from "../errors.js";
+import { renderCommandHelp } from "./command-help.js";
 import { escapeHTML, formatTelegramHTML } from "../format.js";
 import type { PiSessionDiagnostic, PiSessionInfo } from "../pi-session.js";
 
@@ -20,81 +21,11 @@ const STREAMING_PREVIEW_LIMIT = 3800;
 const FORMATTED_CHUNK_TARGET = 3000;
 
 export function renderHelpPlain(info: PiSessionInfo): string {
-  return [
-    "TelePi commands:",
-    "/start — welcome message and session info",
-    "/help — show this help",
-    "/commands — browse TelePi and Pi commands",
-    "/new — 当前目录新建会话; /new --workspace 选择其他工作目录",
-    "/retry — resend the last prompt in this chat/topic",
-    "/handback — hand the current session back to Pi CLI",
-    "/abort — cancel the current Pi operation",
-    "/restart — 确认后重启 TelePi 服务, 不依赖模型, 就绪后向原聊天或话题发送回执",
-    "/session — show current session details",
-    "/sync — 确认后关闭当前 SDK 实例, 从原会话文件同步状态",
-    "/sessions — list and switch saved sessions",
-    "/sessions <path|id> — switch directly to a session file or session ID",
-    "/resume [path|id] — 与 /sessions 共用会话选择和恢复流程",
-    "/context — show context usage and session stats",
-    "/model [provider/model 或查询] — 直接切换或筛选当前 SDK 候选",
-    "/thinking [level] — 选择当前模型支持的思考级别",
-    "/thoughts [s|status|on|off] — 无参数切换思考显示, s/status 查看状态, 默认开启",
-    "/quote [s|status|on|off] — 无参数切换引用, s/status 查看状态, 默认开启",
-    "/tree — view the session tree",
-    "/branch <id> — navigate to a tree entry",
-    "/label [args] — add, clear, or list labels",
-    "/name, /copy, /compact, /reload — Pi SDK 会话操作",
-    "/fork, /clone, /import, /export — 分支、导入和带确认的导出",
-    "/settings, /scoped-models, /changelog — Pi 配置与本机更新记录",
-    "",
-    "Notes:",
-    "- Each Telegram chat/topic has its own Pi session and retry history.",
-    "- Voice messages are transcribed and then sent as prompts.",
-    "- 固定会话窗口不允许创建、导入或改绑会话, 请回主聊天操作",
-    "- 登录、授权和外部分享请在本机处理, /commands 会标明范围",
-    "- /compact 会调用 SDK 摘要流程, 可能产生模型费用; /retry 不是断点恢复",
-    "",
-    renderSessionInfoPlain(info),
-  ].join("\n");
+  return [renderCommandHelp(), renderSessionInfoPlain(info)].join("\n\n");
 }
 
 export function renderHelpHTML(info: PiSessionInfo): string {
-  return [
-    "<b>TelePi commands</b>",
-    "<code>/start</code> — welcome message and session info",
-    "<code>/help</code> — show this help",
-    "<code>/commands</code> — browse TelePi and Pi commands",
-    "<code>/new</code> — 当前目录新建会话; <code>/new --workspace</code> 选择其他目录",
-    "<code>/retry</code> — resend the last prompt in this chat/topic",
-    "<code>/handback</code> — hand the current session back to Pi CLI",
-    "<code>/abort</code> — cancel the current Pi operation",
-    "<code>/restart</code> — 确认后重启 TelePi 服务, 不依赖模型, 就绪后向原聊天或话题发送回执",
-    "<code>/session</code> — show current session details",
-    "<code>/sync</code> — 确认后从原会话文件同步, 保持窗口绑定",
-    "<code>/sessions</code> — list and switch saved sessions",
-    "<code>/sessions &lt;path|id&gt;</code> — switch directly to a session file or session ID",
-    "<code>/resume [path|id]</code> — 与 /sessions 共用会话选择和恢复流程",
-    "<code>/context</code> — show context usage and session stats",
-    "<code>/model [provider/model 或查询]</code> — 切换或筛选 SDK 候选",
-    "<code>/thinking [level]</code> — 选择当前模型支持的级别",
-    "<code>/thoughts [s|status|on|off]</code> — 无参数切换思考显示, s/status 查看状态, 默认开启",
-    "<code>/quote [s|status|on|off]</code> — 无参数切换引用, s/status 查看状态, 默认开启",
-    "<code>/tree</code> — view the session tree",
-    "<code>/branch &lt;id&gt;</code> — navigate to a tree entry",
-    "<code>/label [args]</code> — add, clear, or list labels",
-    "<code>/name</code>, <code>/copy</code>, <code>/compact</code>, <code>/reload</code> — Pi SDK 会话操作",
-    "<code>/fork</code>, <code>/clone</code>, <code>/import</code>, <code>/export</code> — 分支、导入与确认导出",
-    "<code>/settings</code>, <code>/scoped-models</code>, <code>/changelog</code> — Pi 配置与更新记录",
-    "",
-    "<b>Notes</b>",
-    "- Each Telegram chat/topic has its own Pi session and retry history.",
-    "- Voice messages are transcribed and then sent as prompts.",
-    "- 固定会话窗口不允许创建、导入或改绑会话, 请回主聊天操作",
-    "- 登录、授权和外部分享请在本机处理, /commands 会标明范围",
-    "- /compact 可能产生模型摘要费用; /retry 不是断点恢复",
-    "",
-    renderSessionInfoHTML(info),
-  ].join("\n");
+  return [renderCommandHelp(true), renderSessionInfoHTML(info)].join("\n\n");
 }
 
 export function renderSessionInfoPlain(info: PiSessionInfo): string {

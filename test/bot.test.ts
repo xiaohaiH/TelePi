@@ -1015,7 +1015,7 @@ describe("createBot", () => {
 		await bot.handleUpdate(createTestUpdate({ message: { text: "/help" } }));
 		expect(api.sendMessage.mock.calls[0]?.[1]).toContain("/retry");
 		expect(api.sendMessage.mock.calls[0]?.[1]).toContain(
-			"Each Telegram chat/topic has its own Pi session",
+			"每个 Telegram 聊天和话题独立保存会话与重试记录",
 		);
 
 		api.sendMessage.mockClear();
@@ -3406,11 +3406,11 @@ describe("createBot", () => {
 		expect(getReplyMarkupData(api)).toContain("cmd_filter_pi");
 
 		const compact = await findPickerButton(bot, api, "compact");
-		expect(compact.text).toContain("⚡ /compact");
+		expect(compact.text).toContain("🧠 /compact");
 		const review = await findPickerButton(bot, api, "review");
 		expect(review.text).toBe("📝 /review");
 		const skill = await findPickerButton(bot, api, "skill:browser-tools");
-		expect(skill.text).toBe("🧰 /skill:browser-tools");
+		expect(skill.text).toBe("🛠 /skill:browser-tools");
 		const last = api.editMessageText.mock.calls.length - 1;
 		expect(getEditedReplyMarkupData(api, last)).toEqual(expect.arrayContaining(["cmd_filter_all", "cmd_filter_telepi", "cmd_filter_pi"]));
 	});
@@ -3425,9 +3425,7 @@ describe("createBot", () => {
 		await bot.handleUpdate(
 			createTestUpdate({ message: { text: "/commands" } }),
 		);
-		const helpButton = getReplyMarkupButtons(api).find((button) =>
-			button.text.includes("/help"),
-		);
+		const helpButton = await findPickerButton(bot, api, "help", "telepi");
 
 		expect(helpButton).toBeDefined();
 
@@ -3436,7 +3434,7 @@ describe("createBot", () => {
 		expect(
 			api.sendMessage.mock.calls.some((call) =>
 				String(call[1]).includes(
-					"Each Telegram chat/topic has its own Pi session and retry history.",
+					"每个 Telegram 聊天和话题独立保存会话与重试记录",
 				),
 			),
 		).toBe(true);
@@ -3542,6 +3540,32 @@ describe("createBot", () => {
 		expect(pi.service.prompt).not.toHaveBeenCalled();
 	});
 
+	it.each(["scoped_models", "scoped_models@telepi_test_bot", "scoped-models"])("/%s 透传范围参数且确认前不保存, 不调用模型", async command => {
+		const setModelScope = vi.fn().mockResolvedValue([]);
+		const { bot, api, pi } = setupBot({ piSessionOverrides: { setModelScope } });
+		await bot.handleUpdate(createTestUpdate({ message: { text: `/${command} test/*:max,test/other:off` } }));
+		await vi.waitFor(() => expect(getReplyMarkupData(api).some(data => /^ui_cfm_[a-z0-9]+_yes$/.test(data))).toBe(true));
+		expect(api.sendMessage.mock.calls[0][1]).toContain("test/*:max, test/other:off");
+		expect(setModelScope).not.toHaveBeenCalled();
+		const confirm = getReplyMarkupData(api).find(data => /^ui_cfm_[a-z0-9]+_yes$/.test(data))!;
+		await bot.handleUpdate(createCallbackUpdate(confirm));
+		await vi.waitFor(() => expect(setModelScope).toHaveBeenCalledWith(["test/*:max", "test/other:off"]));
+		expect(pi.service.prompt).not.toHaveBeenCalled();
+	});
+
+	it("scoped_models 无参数及菜单使用同一内置选择器, 取消不会保存", async () => {
+		const setModelScope = vi.fn().mockResolvedValue([]);
+		const { bot, api, pi } = setupBot({ piSessionOverrides: { setModelScope } });
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/commands" } }));
+		const button = await findPickerButton(bot, api, "scoped_models");
+		expect(button.text).toBe("🧠 /scoped_models");
+		await bot.handleUpdate(createCallbackUpdate(button.callback_data));
+		await vi.waitFor(() => expect(api.sendMessage.mock.calls.some(call => String(call[1]).includes("Pi 模型范围"))).toBe(true));
+		await bot.handleUpdate(createTestUpdate({ message: { text: "/abort" } }));
+		expect(setModelScope).not.toHaveBeenCalled();
+		expect(pi.service.prompt).not.toHaveBeenCalled();
+	});
+
 	it("没有扩展命令时 Pi 分组仍显示 SDK 内置目录",  async () => {
 		const { bot, api } = setupBot({
 			piSessionOverrides: {
@@ -3555,7 +3579,7 @@ describe("createBot", () => {
 		await bot.handleUpdate(createCallbackUpdate("cmd_filter_pi"));
 
 		expect(String(api.editMessageText.mock.calls[0]?.[2])).toContain(
-			"/settings",
+			"/new",
 		);
 		expect(getEditedReplyMarkupData(api, 0)).toContain("cmd_filter_all");
 		expect(getEditedReplyMarkupData(api, 0)).toContain("cmd_filter_telepi");
@@ -5582,11 +5606,12 @@ describe("createBot", () => {
 		await registerCommands(bot);
 
 		expect(api.setMyCommands).toHaveBeenCalledWith(expect.arrayContaining([
-			{ command: "start", description: "查看欢迎信息和会话状态" },
-			{ command: "queue", description: "按顺序查看等待消息全文和任务 ID" },
-			{ command: "removequeue", description: "移除指定等待任务, 用法: /removequeue 任务ID" },
-			{ command: "history", description: "分页查看当前会话聊天记录, 可附页码" },
-			{ command: "notifications", description: "开启或关闭本聊天的任务完成通知" },
+			{ command: "start", description: "❓ 查看欢迎信息" },
+			{ command: "queue", description: "📋 查看等待任务" },
+			{ command: "removequeue", description: "📋 移除等待任务" },
+			{ command: "history", description: "💬 查看聊天记录" },
+			{ command: "notifications", description: "👁 设置完成通知" },
+			{ command: "scoped_models", description: "🧠 设置模型范围" },
 		]), undefined);
 		expect(api.setMyCommands.mock.calls[0][0]).toHaveLength(buildChatScopedCommands([]).length);
 	});
@@ -5596,7 +5621,7 @@ describe("createBot", () => {
 		await registerCommands(bot, [ALLOWED_CHAT_ID]);
 		expect(api.setMyCommands).toHaveBeenCalledTimes(2);
 		expect(api.setMyCommands).toHaveBeenLastCalledWith(expect.arrayContaining([
-			expect.objectContaining({ command: "queue", description: "按顺序查看等待消息全文和任务 ID" }),
+			expect.objectContaining({ command: "queue", description: "📋 查看等待任务" }),
 		]), expect.objectContaining({ scope: { type: "chat", chat_id: ALLOWED_CHAT_ID } }));
 	});
 
