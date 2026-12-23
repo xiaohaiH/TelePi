@@ -300,3 +300,15 @@ node dist/send-file.js "$env:USERPROFILE\.config\telepi\config.env" '你的白�
 - 语音需要另行配置模型、ffmpeg 或转写认证, 可选依赖安装成功不代表可用
 - 模拟测试、本地检查和构建不能替代 Telegram 手机端、真实模型请求或桌面通知验证
 
+## 测试维护
+
+- 正式功能回归优先扩展已有模块测试, 不因单次文案或命令调整新增独立文件; 临时验证脚本只放 `.local/tests/`
+- Vitest 通过不等于 TypeScript 类型检查通过, `npm run build` 只编译 `src/`; 测试模拟数据应使用对应接口类型, 测试框架标识显式导入, 故意触发的错误日志需捕获并断言, 避免预期堆栈混淆真实失败
+- 菜单分类、命名和中文描述集中在 `test/bot/slash-command.test.ts`, 帮助参数和 HTML 转义归 `message-rendering.test.ts`
+- 队列占用、串行、取消和稳定 ID 集中在 `chat-task-runner.test.ts`, 队列分页和复制实体归 `queue-copy.test.ts`; SDK 结束事件由已有 `test/pi-session.test.ts` 覆盖
+- 引用回复继续使用独立 `quote-replies.test.ts`, 覆盖异步来源绑定; 测试标题只说明实际模拟的条件, 不把允许无引用参数检查当成真实删消息验证
+- 队列测试共用可控任务和清理逻辑, 断言失败时也释放等待任务; `test/` 与 `coverage/` 已从 Docker 构建上下文排除, 不改变 npm 发布清单
+
+消息渲染测试修复验证: 为模拟会话及诊断数据补充 `PiSessionInfo` 类型, 显式导入 Vitest API, 捕获并断言预期格式化错误日志. 该文件单独 `tsc --noEmit` 类型检查和 9 项测试通过, `npm run build` 及完整回归 904 项通过、3 项跳过. 本轮未修改机器人功能或重启服务
+
+本轮整理验证: TypeScript 测试文件由 59 个合并为 56 个, 移除 2 项已有覆盖的重复用例. `npm run build`、`npm test -- --maxWorkers=2` 及 `npm run test:coverage -- --maxWorkers=1` 通过, 904 项通过、3 项跳过, 行覆盖率 89.12%; Windows unittest 131 项通过. 未修改机器人功能, 未重启机器人, 未构建 Docker 镜像, 未进行新的 Telegram 手机端验证

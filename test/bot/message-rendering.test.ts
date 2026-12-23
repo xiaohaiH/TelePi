@@ -1,4 +1,7 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PiSessionInfo } from "../../src/pi-session.js";
 import * as formatModule from "../../src/format.js";
+import { renderCommandHelp } from "../../src/bot/command-help.js";
 
 import {
   appendWithCap,
@@ -30,7 +33,7 @@ import {
 } from "../../src/bot/message-rendering.js";
 
 describe("bot message rendering helpers", () => {
-  const info = {
+  const info: PiSessionInfo = {
     sessionId: "session-1234",
     sessionFile: "/tmp/session.jsonl",
     workspace: "/workspace/project",
@@ -64,8 +67,17 @@ describe("bot message rendering helpers", () => {
     expect(renderHelpHTML(info)).toContain("<b>注意事项</b>");
   });
 
+  it("命令帮助保留完整参数、默认值和风险, HTML 对参数进行转义", () => {
+    const plain = renderCommandHelp();
+    const html = renderCommandHelp(true);
+    for (const usage of ["/sessions --search <关键词>", "/sessions --repair", "/new [--workspace]", "/history [页码]", "/label clear <节点ID>", "/scoped_models [范围模式]", "/thoughts [s|status|on|off]", "/quote [s|status|on|off]", "/dequeue <任务ID>"]) expect(plain).toContain(usage);
+    for (const text of ["不是断点恢复", "默认开启", "可能产生模型费用", "保存前确认"]) expect(plain).toContain(text);
+    expect(html).toContain("<code>/sessions --search &lt;关键词&gt;</code>");
+    expect(html).not.toContain("/scoped-models");
+  });
+
   it("renders session diagnostics with warning, error, and info sections", () => {
-    const diagnosticsInfo = {
+    const diagnosticsInfo: PiSessionInfo = {
       ...info,
       diagnostics: [
         { type: "warning", message: "Project settings: failed to parse .pi/settings.json" },
@@ -152,9 +164,11 @@ describe("bot message rendering helpers", () => {
     expect(renderedChunks.map((chunk) => chunk.sourceText).join("")).toBe(markdown);
   });
 
-  it("falls back to plain text when Telegram HTML formatting fails", () => {
+  it("格式化异常时记录错误并回退纯文本", () => {
+    const formattingError = new Error("模拟格式化失败");
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(formatModule, "formatTelegramHTML").mockImplementation(() => {
-      throw new Error("broken formatter");
+      throw formattingError;
     });
 
     expect(formatMarkdownMessage("hello <world>")).toEqual({
@@ -162,6 +176,7 @@ describe("bot message rendering helpers", () => {
       fallbackText: "hello <world>",
       parseMode: undefined,
     });
+    expect(errorLog).toHaveBeenCalledExactlyOnceWith("Failed to format Telegram HTML, falling back to plain text", formattingError);
   });
 
   it("provides utility helpers for previews and string cleanup", () => {

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { renderCopyableQueuePages } from "../../src/bot/queue-copy.js";
+import { renderQueuePages, isQueueTaskId } from "../../src/bot/queue-view.js";
 
 const first = "0123456789abcdef-1";
 const second = "0123456789abcdef-2";
@@ -54,5 +55,27 @@ describe("仅复制参数已知的完整队列命令", () => {
     expect(pages[0].text).toContain("/queue");
     expect(pages[0].text).toContain("/clear_queue");
     expect(pages[0].text).not.toContain("/dequeue");
+  });
+});
+
+describe("队列文本分页与 ID 格式", () => {
+  it("长文字完整拆页, 不截断文本或 Unicode 字符", () => {
+    const text = "🙂<b>&原文\n".repeat(1500);
+    const pages = renderQueuePages([{ id: "1234567890abcdef-1", text }]);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.every(page => page.length <= 3500)).toBe(true);
+    const body = pages.map(page => page.slice(page.indexOf("\n") + 1)).join("");
+    expect(body).toContain(text);
+    expect(pages.every(page => Array.from(page).every(char => {
+      const code = char.codePointAt(0)!;
+      return code < 0xd800 || code > 0xdfff;
+    }))).toBe(true);
+  });
+
+  it("空队列明确显示为空, 位置号不是合法任务 ID", () => {
+    expect(renderQueuePages([]).join("")).toContain("暂无等待文字消息");
+    expect(isQueueTaskId("2")).toBe(false);
+    expect(isQueueTaskId("1234567890abcdef-1")).toBe(true);
+    expect(isQueueTaskId("1234567890abcdef-0")).toBe(false);
   });
 });

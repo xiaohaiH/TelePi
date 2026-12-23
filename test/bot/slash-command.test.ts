@@ -1,7 +1,11 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { COMMAND_GROUPS, getTelegramCommandName, TELEPI_BOT_COMMANDS_ZH, localizePiCommandDescription } from "../../src/bot/command-menu-zh.js";
+import { renderCommandPickerState } from "../../src/bot/command-picker.js";
+import { renderCommandHelp } from "../../src/bot/command-help.js";
 import { PI_BUILTIN_COMMANDS, PI_BUILTIN_NAMES } from "../../src/pi-command-catalog.js";
 import type { SlashCommandInfo } from "@earendil-works/pi-coding-agent";
 
@@ -16,6 +20,8 @@ import {
 	normalizeSlashCommand,
 	rewriteSlashCommandForTelegram,
 	TELEPI_BOT_COMMANDS,
+	TELEPI_LOCAL_COMMAND_NAMES,
+	type TelepiNativeCommandMenuEntry,
 } from "../../src/bot/slash-command.js";
 
 function createSourceInfo(filePath: string) {
@@ -27,10 +33,22 @@ function createSourceInfo(filePath: string) {
 	};
 }
 
+/** 测试元数据包含 TelePi 自有集成字段, 不修改 SDK 的公共类型 */
+type TelepiSlashCommandInfo = SlashCommandInfo & {
+	integrations?: {
+		telepi?: {
+			bare?: {
+				kind: "native-menu";
+				entries: TelepiNativeCommandMenuEntry[];
+			};
+		};
+	};
+};
+
 function makeSlashCommand(
 	name: string,
-	overrides: Partial<SlashCommandInfo> = {},
-): SlashCommandInfo {
+	overrides: Partial<TelepiSlashCommandInfo> = {},
+): TelepiSlashCommandInfo {
 	return {
 		name,
 		description: `${name} command`,
@@ -129,7 +147,7 @@ describe("bot slash-command helpers", () => {
 										id: "broken",
 										label: "",
 										commandText: "/cron status",
-									} as any,
+									},
 								],
 							},
 						},
@@ -385,4 +403,106 @@ describe("bot slash-command helpers", () => {
 			JSON.stringify(commands),
 		);
 	});
+});
+
+describe("命令菜单分类与中文描述", () => {
+  const resources = [
+    { name: "skill_demo", description: "执行技能", source: "skill" },
+    { name: "template_demo", description: "生成文档", source: "prompt" },
+    { name: "extension_b", description: "扩展乙", source: "extension" },
+    { name: "extension_a", description: "扩展甲", source: "extension" },
+  ] as SlashCommandInfo[];
+
+  it("固定描述为中文且图标后只有一个空格, 原生菜单与选择器保持一致", () => {
+    const native = buildChatScopedCommands([]);
+    expect(new Set(native.map(command => command.command)).size).toBe(native.length);
+    expect(native.map(command => command.command)).toEqual(COMMAND_GROUPS.flatMap(group => group.commands.map(([name]) => name)));
+    for (const group of COMMAND_GROUPS) for (const [name, text] of group.commands) {
+      expect(name).toMatch(/^[a-z0-9_]{1,32}$/);
+      expect(text).toMatch(/[\u3400-\u9fff]/);
+      expect(text).not.toMatch(/^\s|\||\n/);
+      expect(native.find(command => command.command === name)?.description).toBe(`${group.icon} ${text}`);
+    }
+    for (const name of ["queue", "clear_queue", "dequeue", "cancel_files"]) {
+      expect(TELEPI_BOT_COMMANDS_ZH.some(command => command.command === name)).toBe(true);
+    }
+    const picker = buildCommandPickerEntries([]);
+    expect(new Set(picker.map(entry => entry.id)).size).toBe(picker.length);
+    expect(picker.map(entry => entry.commandText.slice(1))).toEqual(native.map(command => command.command).filter(name => name !== "commands"));
+    for (const entry of picker) {
+      const name = entry.commandText.slice(1);
+      expect(entry.description).toBe(native.find(command => command.command === name)?.description);
+      expect(entry.label.startsWith(`${entry.description.split(" ")[0]} /${name}`)).toBe(true);
+    }
+  });
+
+  it("动态资源按扩展、模板、技能分组, 同类保留返回顺序", () => {
+    const native = buildChatScopedCommands(resources).slice(-4);
+    expect(native).toEqual([
+      { command: "extension_b", description: "🧩 扩展乙" },
+      { command: "extension_a", description: "🧩 扩展甲" },
+      { command: "template_demo", description: "📝 生成文档" },
+      { command: "skill_demo", description: "🛠 执行技能" },
+    ]);
+    const picker = buildCommandPickerEntries(resources).slice(-4);
+    expect(picker.map(entry => entry.commandText)).toEqual(native.map(command => `/${command.command}`));
+    expect(picker.map(entry => entry.description)).toEqual(native.map(command => command.description));
+    const panel = renderCommandPickerState({ entries: buildCommandPickerEntries([]), filter: "all", page: 0, messageId: 1 });
+    expect(panel.text).toContain("/sessions — 💬 选择会话");
+    expect(panel.text).not.toContain("💬 /sessions — 💬");
+  });
+
+  it("只映射 scoped-models, 不占用其他扩展名或重复显示", () => {
+    const commands = buildChatScopedCommands([
+      { name: "scoped_models", description: "同名扩展", source: "extension" },
+      { name: "scoped-models", description: "重复 SDK 项", source: "extension" },
+      { name: "other-name", description: "其他扩展", source: "extension" },
+    ] as SlashCommandInfo[]);
+    expect(commands.filter(command => command.command === "scoped_models")).toEqual([{ command: "scoped_models", description: "🧠 设置模型范围" }]);
+    expect(commands.some(command => command.command.includes("-"))).toBe(false);
+    expect(TELEPI_LOCAL_COMMAND_NAMES.has("scoped_models")).toBe(true);
+    expect(getTelegramCommandName("other-name")).toBe("other-name");
+    const entries = buildCommandPickerEntries([{ name: "scoped_models", description: "同名扩展", source: "extension" }] as SlashCommandInfo[]);
+    expect(entries.filter(entry => entry.commandText === "/scoped_models")).toEqual([expect.objectContaining({
+      kind: "pi", name: "scoped-models", source: "builtin", label: "🧠 /scoped_models", description: "🧠 设置模型范围",
+    })]);
+    expect(entries.some(entry => entry.commandText === "/scoped-models")).toBe(false);
+    expect(localizePiCommandDescription("scoped-models")).toBe(localizePiCommandDescription("scoped_models"));
+  });
+
+  it("精简入口同时更新菜单、选择器和帮助, 不保留旧命令别名", () => {
+    const native = buildChatScopedCommands([]);
+    const picker = buildCommandPickerEntries([]);
+    for (const [current, previous] of [["cancel_files", "cancelattachments"], ["notify", "notifications"], ["dequeue", "removequeue"], ["clear_queue", "clearqueue"]]) {
+      expect(native.filter(entry => entry.command === current)).toHaveLength(1);
+      expect(picker.filter(entry => entry.commandText === `/${current}`)).toHaveLength(1);
+      expect(renderCommandHelp()).toContain(`/${current}`);
+      expect(TELEPI_LOCAL_COMMAND_NAMES.has(current)).toBe(true);
+      expect(TELEPI_LOCAL_COMMAND_NAMES.has(previous)).toBe(false);
+      expect(native.some(entry => entry.command === previous)).toBe(false);
+      expect(picker.some(entry => entry.commandText === `/${previous}`)).toBe(false);
+      expect(renderCommandHelp()).not.toContain(`/${previous}`);
+    }
+  });
+
+  it("已知 Pi 命令中文化, 未知扩展使用通用中文, 不查原型链", () => {
+    expect(localizePiCommandDescription("compact", "Compact context")).toBe("🧠 压缩上下文");
+    expect(localizePiCommandDescription("custom", "Custom command")).toBe("🧩 运行扩展命令");
+    expect(localizePiCommandDescription("__proto__")).toBe("🧩 运行扩展命令");
+    expect(localizePiCommandDescription("custom", "已有中文说明")).toBe("🧩 已有中文说明");
+  });
+
+  it("聊天菜单保留本地队列命令, 不被同名扩展覆盖", () => {
+    const result = buildChatScopedCommands([
+      { name: "dequeue", description: "custom", source: "extension" },
+      { name: "custom", description: "English description", source: "extension" },
+    ] as SlashCommandInfo[]);
+    expect(result.filter(item => item.command === "dequeue")).toHaveLength(1);
+    expect(result.find(item => item.command === "custom")?.description).toContain("🧩 运行扩展命令");
+  });
+
+  it("命令面板标题、筛选和提示中文化", () => {
+    const panel = renderCommandPickerState({ entries: buildCommandPickerEntries([]), filter: "all", page: 0, messageId: 1 });
+    for (const text of ["命令菜单", "筛选:", "全部", "点击下方按钮执行命令"]) expect(panel.text).toContain(text);
+  });
 });
